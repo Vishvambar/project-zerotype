@@ -52,3 +52,8 @@ mandatory interview. Recording, playback, replacement, removal and editable text
 are available. Review and confirmation show the original seller description and
 voice reference separately; nothing claims to be AI-generated or transcribed.
 Existing local drafts load with an empty story if they lack the new fields.
+
+
+### Private development integration
+
+The integration branch adds an optional private session client to the V2 app. Standalone capture and story still work by default. The connected flow keeps the original story separate from AI suggestions, resumes server progress, groups required seller confirmation, and displays a version-bound local-only receipt. See the README for the private endpoint setup and test limitations.

@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../services/audio_service.dart';
 import 'listing_draft.dart';
 import 'listing_store.dart';
+import 'listing_session_api.dart';
+import 'connected_listing_screen.dart';
 import 'quick_listing_copy.dart';
 
 const cream = Color(0xFFF8F4E9);
@@ -15,7 +18,7 @@ const teal = Color(0xFF175B53);
 const clay = Color(0xFFA3442E);
 
 /// Capture, optional artisan story, review and explicit local approval.
-/// The preview never calls an AI model, server, or marketplace.
+/// Default offline preview; an explicitly configured private pilot can connect.
 class QuickListingScreen extends StatefulWidget {
   const QuickListingScreen({
     super.key,
@@ -23,11 +26,13 @@ class QuickListingScreen extends StatefulWidget {
     required this.store,
     required this.copy,
     this.audio,
+    this.connectedApi,
   });
   final ListingDraft draft;
   final ListingStore store;
   final QuickCopy copy;
   final AudioService? audio;
+  final ListingSessionApi? connectedApi;
   @override
   State<QuickListingScreen> createState() => _QuickListingScreenState();
 }
@@ -67,11 +72,18 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
   bool _saved = false;
   String? _error;
   Timer? _recordingLimit;
+  bool _manualOnly = false;
+  bool get _canConnect =>
+      !kIsWeb &&
+      !draft.demo &&
+      (widget.connectedApi != null || listingApiEndpoint.isNotEmpty);
 
   @override
   void initState() {
     super.initState();
-    if (draft.approved) {
+    if (draft.connectedSessionId != null) {
+      _step = 2;
+    } else if (draft.approved) {
       _step = 3;
       _reviewedRevision = draft.revision;
       _saved = true;
@@ -120,6 +132,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
   void _edit(VoidCallback change) {
     setState(() {
       change();
+      if (_step <= 1) draft.connectedSessionId = null;
       draft.changed();
       _saved = false;
       _error = null;
@@ -222,6 +235,11 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       setState(() => _error = _issueText(ListingIssue.photo));
       return;
     }
+    if ((_step == 1 && _canConnect && !_manualOnly) ||
+        (_step == 2 && draft.connectedSessionId != null)) {
+      await _openConnected();
+      return;
+    }
     if (_step == 2 && draft.issues.isNotEmpty) {
       setState(() => _error = _issueText(draft.issues.first));
       return;
@@ -244,6 +262,133 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
         if (_step == 3) _reviewedRevision = draft.revision;
       }
     });
+  }
+
+  Future<void> _openConnected() async {
+    if (!_canConnect || _busy || _recording || _playing) {
+      if (!_canConnect) {
+        setState(
+          () => _error = t(
+            'Reconnect to your private server to resume this listing.',
+            'इस सूची को जारी रखने के लिए अपने निजी सर्वर से जुड़ें।',
+            'ही नोंद सुरू ठेवण्यासाठी खाजगी सर्व्हरशी जोडा.',
+          ),
+        );
+      }
+      return;
+    }
+    // Explicit opt-in before a single byte of original media is sent.
+    ListingSessionApi? api = widget.connectedApi;
+    if (api == null) {
+      final controller = TextEditingController();
+      final key = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: Text(
+            t(
+              'Connect to private AI server',
+              'निजी AI सर्वर से जुड़ें',
+              'खाजगी AI सर्व्हरशी जोडा',
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                t(
+                  'Your original photos and description go to the configured development server. Voice may use its configured transcription provider. Nothing is published. Use test data only.',
+                  'मूल फोटो और विवरण निजी विकास सर्वर पर जाएँगे। आवाज़ उसके ट्रांसक्रिप्शन प्रदाता का उपयोग कर सकती है। कुछ भी प्रकाशित नहीं होगा। केवल परीक्षण डेटा उपयोग करें।',
+                  'मूळ फोटो व वर्णन खाजगी विकास सर्व्हरवर जातील. आवाजासाठी त्याचा लिप्यंतरण प्रदाता वापरला जाऊ शकतो. काहीही प्रकाशित होणार नाही. फक्त चाचणी डेटा वापरा.',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: controller,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: t(
+                    'Server key (if required)',
+                    'सर्वर कुंजी',
+                    'सर्व्हर की',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(t('Cancel', 'रद्द करें', 'रद्द करा')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, controller.text),
+              child: Text(t('Connect', 'जोड़ें', 'जोडा')),
+            ),
+          ],
+        ),
+      );
+      // The controller is released after the dialog transition; no secret is persisted.
+      unawaited(
+        Future<void>.delayed(
+          const Duration(milliseconds: 350),
+          controller.dispose,
+        ),
+      );
+      if (key == null || !mounted) return;
+      try {
+        api = ListingSessionApi(listingApiEndpoint, apiKey: key);
+      } catch (_) {
+        setState(() => _error = 'Invalid private server configuration.');
+        return;
+      }
+    }
+    final activeApi = api;
+    if (!mounted) {
+      if (widget.connectedApi == null) activeApi.close();
+      return;
+    }
+    if (draft.connectedSessionId == null) {
+      draft.changed();
+      draft.connectedSessionId = const Uuid().v4();
+      draft.storyStepCompleted = true;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final stored = await _persist();
+    if (!mounted) {
+      if (widget.connectedApi == null) activeApi.close();
+      return;
+    }
+    setState(() => _busy = false);
+    if (!stored) {
+      if (widget.connectedApi == null) activeApi.close();
+      return;
+    }
+    final retake = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ConnectedListingScreen(
+          api: activeApi,
+          draft: draft,
+          store: widget.store,
+          copy: copy,
+        ),
+      ),
+    );
+    if (widget.connectedApi == null) activeApi.close();
+    if (!mounted) return;
+    if (retake == true) {
+      _edit(() => draft.connectedSessionId = null);
+      setState(() => _step = 0);
+    } else if (draft.connectedReceipt != null) {
+      // Server approval was cached locally; leave the existing catalog screen
+      // to display the saved receipt rather than invoking offline approval.
+      await _saveAndExit();
+    } else {
+      setState(() => _step = 2);
+    }
   }
 
   /// Store only the exact confirmed local version. Never invoke legacy publish.
@@ -425,7 +570,10 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
                     _notice(_error!, Icons.error_outline, warning: true),
                   if (_step == 0) ..._capture(),
                   if (_step == 1) ..._story(),
-                  if (_step == 2) ..._review(),
+                  if (_step == 2 && draft.connectedSessionId != null)
+                    ..._connectedResume()
+                  else if (_step == 2)
+                    ..._review(),
                   if (_step == 3) ..._confirm(),
                 ],
               ),
@@ -483,11 +631,16 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       return t('Tell your story', 'अपनी बात बताएँ', 'तुमची गोष्ट सांगा');
     }
     if (_step == 1) {
+      if (_canConnect && !_manualOnly) {
+        return t('Prepare with AI', 'AI से तैयार करें', 'AI ने तयार करा');
+      }
       return _hasStory
           ? t('Review details', 'जानकारी जाँचें', 'माहिती तपासा')
           : t('Skip for now', 'अभी छोड़ें', 'आत्ता वगळा');
     }
     if (_step == 2) {
+      if (draft.connectedSessionId != null)
+        return t('Resume AI listing', 'AI सूची जारी रखें', 'AI नोंद सुरू ठेवा');
       return t('See final product', 'अंतिम उत्पाद देखें', 'अंतिम उत्पादन पहा');
     }
     return t(
@@ -731,11 +884,17 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
 
       const SizedBox(height: 8),
       Text(
-        t(
-          'Your recording is kept as source evidence. Automatic transcription is not connected yet.',
-          'रिकॉर्डिंग मूल जानकारी के रूप में रखी जाती है। अभी अपने-आप लिखने की सुविधा नहीं जुड़ी है।',
-          'रेकॉर्डिंग मूळ माहिती म्हणून ठेवली जाते. स्वयंचलित लिप्यंतरण अजून जोडलेले नाही.',
-        ),
+        _canConnect
+            ? t(
+                'Your recording stays private until you choose connected processing.',
+                'निजी सर्वर से जुड़ने तक रिकॉर्डिंग आपके डिवाइस पर है।',
+                'खाजगी सर्व्हरशी जोडण्यापर्यंत रेकॉर्डिंग तुमच्या डिव्हाइसवर आहे.',
+              )
+            : t(
+                'Your recording is kept as source evidence. Automatic transcription is not connected yet.',
+                'रिकॉर्डिंग मूल जानकारी के रूप में रखी जाती है। अभी अपने-आप लिखने की सुविधा नहीं जुड़ी है।',
+                'रेकॉर्डिंग मूळ माहिती म्हणून ठेवली जाते. स्वयंचलित लिप्यंतरण अजून जोडलेले नाही.',
+              ),
       ),
       if (kIsWeb)
         Text(
@@ -794,6 +953,22 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
         ),
       ),
     ]),
+    if (_canConnect && draft.connectedSessionId == null && !_manualOnly)
+      OutlinedButton(
+        onPressed: _busy || _recording || _playing
+            ? null
+            : () {
+                setState(() => _manualOnly = true);
+                unawaited(_next());
+              },
+        child: Text(
+          t(
+            'Continue manually offline',
+            'बिना AI खुद जारी रखें',
+            'AI शिवाय स्वतः पुढे जा',
+          ),
+        ),
+      ),
   ];
 
   Widget _voicePlayback() => OutlinedButton.icon(
@@ -883,6 +1058,47 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       ),
     ),
   );
+
+  List<Widget> _connectedResume() => [
+    _heading(
+      t(
+        'Resume your AI listing',
+        'अपनी AI सूची जारी रखें',
+        'तुमची AI नोंद सुरू ठेवा',
+      ),
+      t(
+        'The private server retains its progress. No local preview approval can replace its review.',
+        'निजी सर्वर प्रगति सहेजता है। ऑफलाइन पुष्टि इसकी जगह नहीं ले सकती।',
+        'खाजगी सर्व्हर प्रगती जतन करतो. ऑफलाइन पुष्टी त्याची जागा घेऊ शकत नाही.',
+      ),
+    ),
+    _storySummary(),
+    if (!_canConnect)
+      _notice(
+        t(
+          'A private development endpoint is not configured.',
+          'निजी सर्वर कॉन्फ़िगर नहीं है।',
+          'खाजगी सर्व्हर कॉन्फिगर केलेला नाही.',
+        ),
+        Icons.info_outline,
+      ),
+    if (draft.connectedReceipt == null && _canConnect)
+      OutlinedButton(
+        onPressed: _busy
+            ? null
+            : () {
+                _edit(() => draft.connectedSessionId = null);
+                setState(() => _step = 0);
+              },
+        child: Text(
+          t(
+            'Change photos and start a new session',
+            'फोटो बदलकर नया सत्र शुरू करें',
+            'फोटो बदलून नवीन सत्र सुरू करा',
+          ),
+        ),
+      ),
+  ];
 
   List<Widget> _review() => [
     _heading(

@@ -14,6 +14,9 @@ class ListingDraft {
   // Original seller wording. Never synthesized or inferred from the photo.
   String artisanDescription = '';
   bool storyStepCompleted = false;
+  // A connected session has a separate immutable input revision on the server.
+  String? connectedSessionId;
+  Map<String, dynamic>? connectedReceipt;
   String name = '';
   String material = '';
   // Candidate values are provided only by a future service or an explicitly labelled demo.
@@ -58,6 +61,7 @@ class ListingDraft {
   void changed() {
     revision++;
     approvedRevision = null;
+    connectedReceipt = null;
   }
 
   /// Return only factual, actionable blockers; optional fields never prevent saving.
@@ -83,7 +87,10 @@ class ListingDraft {
 
   /// Lock the exact reviewed revision; never imply external publication.
   bool approve(int expectedRevision) {
-    if (expectedRevision != revision || issues.isNotEmpty) return false;
+    if (connectedSessionId != null ||
+        expectedRevision != revision ||
+        issues.isNotEmpty)
+      return false;
     approvedRevision = revision;
     return true;
   }
@@ -95,6 +102,8 @@ class ListingDraft {
     'voicePath': voicePath,
     'artisanDescription': artisanDescription,
     'storyStepCompleted': storyStepCompleted,
+    'connectedSessionId': connectedSessionId,
+    'connectedReceipt': connectedReceipt,
     'name': name,
     'material': material,
     'size': size,
@@ -120,6 +129,12 @@ class ListingDraft {
     draft.voicePath = json['voicePath'] as String?;
     draft.artisanDescription = json['artisanDescription'] as String? ?? '';
     draft.storyStepCompleted = json['storyStepCompleted'] == true;
+    draft.connectedSessionId = json['connectedSessionId'] as String?;
+    if (json['connectedReceipt'] is Map) {
+      draft.connectedReceipt = Map<String, dynamic>.from(
+        json['connectedReceipt'] as Map,
+      );
+    }
     draft.name = json['name'] as String? ?? '';
     draft.material = json['material'] as String? ?? '';
     draft.materialCandidates.addAll(

@@ -255,9 +255,9 @@ class _QuickListingHomeState extends State<QuickListingHome> {
           const SizedBox(height: 8),
           Text(
             t(
-              'Photo → review → confirm',
-              'फोटो → जाँच → पुष्टि',
-              'फोटो → तपासणी → पुष्टी',
+              'Photo → story → review → confirm',
+              'फोटो → अपनी बात → जाँच → पुष्टि',
+              'फोटो → कथा → तपासणी → पुष्टी',
             ),
             style: const TextStyle(color: Colors.white),
           ),

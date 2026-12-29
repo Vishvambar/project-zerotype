@@ -2,9 +2,9 @@
 
 > **Frontend V2 branch:** The original guided listing UI is preserved on the
 > original `main` branches (baseline `6bbe83d`), not in this application.
-> This branch uses the standalone local-first Capture → Story → Review → Confirm
-> workflow. AI, live marketplace, payments and backend integration are not yet
-> connected. The older backend descriptions below are reference material only.
+> By default this branch uses the standalone local-first Capture → Story → Review → Confirm
+> preview. An explicit private AI integration pilot is described below. Live marketplace and
+> payments are not connected. The older backend descriptions are reference material only.
 
 > **From a simple photo and voice note to a live ONDC storefront.**  
 > **बस फोटो खींचो, बोल कर बताओ, और अपने उत्पाद को ऑनलाइन बेचने के लिए तैयार करो।**
@@ -24,6 +24,33 @@ as not connected. Onboarding shows three large, native-script options (English, 
 then saves one listing language locally. A local seller profile remains.
 No Help entry, legacy route, mandatory interview or publishing path remains.
 The original application is available on both main branches.
+
+## Private AI integration pilot (feature branch)
+
+The default app remains the original local-only V2 preview. The connected
+listing flow is opt-in on native Android: configure a private server URL at
+build/run time, then choose Prepare with AI after photo and story capture.
+The server is [the matching AI branch](https://github.com/Vishvambar/bazarsetu-ai/tree/feat/artisan-listing-sessions).
+Start its API with BAZARSETU_ENABLE_LISTING_SESSIONS=1 using a single worker;
+keep it on a private network, not a public hosting service.
+
+For the Android emulator, a local backend at port 8000 can be reached with:
+
+```bash
+flutter run --dart-define=BAAZARSETU_LISTING_API=http://10.0.2.2:8000
+```
+
+The app asks for the server key at runtime; it is not persisted or embedded in
+the app. Use a private trusted connection; real artisan data is not authorized
+for this pilot. Configure the ASR provider separately before testing voice.
+The app sends original native photos, optional audio and seller text only after
+connection consent. It resumes the server UUID, shows checkpointed progress,
+groups required details and pricing, asks targeted remaining questions, and
+uses exact server revisions for approval. No local preview approval can replace
+server review; the successful receipt is cached for the Products tab.
+Browser thumbnail-only drafts cannot use the connected mode. No ONDC submission
+or real payments/orders occur. APK builds remain explicit opt-in on V2; no
+automatic integration-branch APK is triggered.
 
 ## Repository Architecture (original main reference)
 

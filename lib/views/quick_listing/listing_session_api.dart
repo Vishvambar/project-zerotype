@@ -1,0 +1,175 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'listing_draft.dart';
+
+const listingApiEndpoint = String.fromEnvironment('BAAZARSETU_LISTING_API');
+
+class ListingSessionException implements Exception {
+  const ListingSessionException(this.status, this.message);
+  final int status;
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// Explicit private development connection. Credentials live only in memory.
+class ListingSessionApi {
+  ListingSessionApi(String endpoint, {String apiKey = '', http.Client? client})
+    : base = Uri.parse(endpoint),
+      _apiKey = apiKey,
+      _client = client ?? http.Client() {
+    if (!const ['http', 'https'].contains(base.scheme) ||
+        base.host.isEmpty ||
+        base.userInfo.isNotEmpty ||
+        base.hasQuery ||
+        base.hasFragment) {
+      throw const FormatException('Invalid private development endpoint.');
+    }
+  }
+
+  final Uri base;
+  final String _apiKey;
+  final http.Client _client;
+  Map<String, String> get _headers => {
+    if (_apiKey.isNotEmpty) 'X-API-Key': _apiKey,
+  };
+
+  Uri _uri([String suffix = '']) => base.replace(
+    path:
+        '${base.path.replaceFirst(RegExp(r'/$'), '')}/api/v2/listing-sessions$suffix',
+  );
+
+  Map<String, dynamic> _decode(http.Response response, String sessionId) {
+    if (response.statusCode != 200 && response.statusCode != 202) {
+      // Avoid displaying untrusted server error text, stack traces or private paths.
+      throw ListingSessionException(
+        response.statusCode,
+        switch (response.statusCode) {
+          401 => 'Check the private server key.',
+          404 => 'Listing session or pilot endpoint not found.',
+          409 => 'The listing changed. Refresh and review the latest details.',
+          422 => 'Check the information you entered.',
+          _ => 'The private server could not complete this request.',
+        },
+      );
+    }
+    final raw = jsonDecode(response.body);
+    if (raw is! Map<String, dynamic> ||
+        raw['session_id'] != sessionId ||
+        raw['revision'] is! int ||
+        !const {
+          'QUEUED',
+          'PROCESSING',
+          'ACTION_REQUIRED',
+          'RETRYABLE',
+          'NEEDS_INPUT',
+          'READY_TO_APPROVE',
+          'APPROVED_LOCAL',
+        }.contains(raw['status'])) {
+      throw const FormatException('Invalid listing-session response.');
+    }
+    if (raw['status'] == 'APPROVED_LOCAL') {
+      final receipt = raw['receipt'];
+      if (receipt is! Map ||
+          receipt['status'] != 'LOCAL_LISTING_SAVED' ||
+          receipt['external_marketplace_status'] != 'NOT_SUBMITTED' ||
+          receipt['session_revision'] != raw['revision']) {
+        throw const FormatException('Invalid local approval receipt.');
+      }
+    }
+    return raw;
+  }
+
+  Future<Map<String, dynamic>> get(String id) async => _decode(
+    await _client
+        .get(_uri('/$id'), headers: _headers)
+        .timeout(const Duration(seconds: 20)),
+    id,
+  );
+
+  /// Resume an existing intake first. On 404 retry exactly the same UUID and
+  /// original native file bytes; never replace originals with thumbnails.
+  Future<Map<String, dynamic>> startOrResume(
+    ListingDraft draft,
+    String language,
+  ) async {
+    final id = draft.connectedSessionId!;
+    try {
+      return await get(id);
+    } on ListingSessionException catch (error) {
+      if (error.status != 404) rethrow;
+    }
+    if (draft.photos.isEmpty ||
+        draft.photos.any((p) => p.originalPath == null)) {
+      throw const FormatException(
+        'Original photos are unavailable. Retake the photos.',
+      );
+    }
+    final request = http.MultipartRequest('POST', _uri())
+      ..headers.addAll(_headers)
+      ..fields.addAll({
+        'session_id': id,
+        'story_text': draft.artisanDescription,
+        'language': language,
+      });
+    for (final photo in draft.photos) {
+      request.files.add(
+        await http.MultipartFile.fromPath('photos', photo.originalPath!),
+      );
+    }
+    if (draft.voicePath != null) {
+      request.files.add(
+        await http.MultipartFile.fromPath('voice', draft.voicePath!),
+      );
+    }
+    final streamed = await _client
+        .send(request)
+        .timeout(const Duration(seconds: 90));
+    return _decode(
+      await http.Response.fromStream(streamed)
+          .timeout(const Duration(seconds: 30)),
+      id,
+    );
+  }
+
+  Future<Map<String, dynamic>> answer(
+    String id,
+    int revision,
+    Map<String, dynamic> answers,
+  ) => _mutate(id, 'answers', {
+    'expected_revision': revision,
+    'answers': answers,
+  }, patch: true);
+
+  Future<Map<String, dynamic>> retry(
+    String id,
+    int revision, {
+    bool skipVoice = false,
+  }) => _mutate(id, 'retry', {
+    'expected_revision': revision,
+    'skip_voice': skipVoice,
+  });
+
+  Future<Map<String, dynamic>> approve(String id, int revision) =>
+      _mutate(id, 'approve', {'expected_revision': revision});
+
+  Future<Map<String, dynamic>> _mutate(
+    String id,
+    String route,
+    Map<String, dynamic> body, {
+    bool patch = false,
+  }) async {
+    final url = _uri('/$id/$route');
+    final headers = {..._headers, 'Content-Type': 'application/json'};
+    final result =
+        await (patch
+                ? _client.patch(url, headers: headers, body: jsonEncode(body))
+                : _client.post(url, headers: headers, body: jsonEncode(body)))
+            .timeout(const Duration(seconds: 20));
+    return _decode(result, id);
+  }
+
+  void close() => _client.close();
+}

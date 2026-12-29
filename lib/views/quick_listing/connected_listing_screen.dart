@@ -1,0 +1,807 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'listing_draft.dart';
+import 'listing_session_api.dart';
+import 'listing_store.dart';
+import 'quick_listing_copy.dart';
+import 'quick_listing_screen.dart' show cream, ink, teal;
+
+const _domains = [
+  'ONDC:RET10',
+  'ONDC:RET11',
+  'ONDC:RET12',
+  'ONDC:RET13',
+  'ONDC:RET14',
+  'ONDC:RET15',
+  'ONDC:RET16',
+  'ONDC:RET17',
+  'ONDC:RET18',
+];
+List<String> _domainNames(QuickCopy copy) => [
+  copy.t('Grocery', 'किराना', 'किराणा'),
+  copy.t('Food', 'खाद्य पदार्थ', 'खाद्यपदार्थ'),
+  copy.t('Clothing and textiles', 'कपड़े और वस्त्र', 'कपडे आणि वस्त्रे'),
+  copy.t('Beauty and personal care', 'सौंदर्य और देखभाल', 'सौंदर्य व काळजी'),
+  copy.t('Electronics', 'इलेक्ट्रॉनिक्स', 'इलेक्ट्रॉनिक्स'),
+  copy.t('Appliances', 'उपकरण', 'उपकरणे'),
+  copy.t('Crafts and home decor', 'हस्तकला और सजावट', 'हस्तकला व सजावट'),
+  copy.t('Agriculture', 'कृषि', 'शेती'),
+  copy.t('Health and wellness', 'स्वास्थ्य', 'आरोग्य'),
+];
+const _identity = {'product_name', 'category', 'domain_code', 'description_en'};
+const _money = {'final_price_inr', 'stock_count', 'cost_inr'};
+
+/// A connected review always uses the server revision. It cannot use the
+/// offline preview's approval button or promote a guess into a saved product.
+class ConnectedListingScreen extends StatefulWidget {
+  const ConnectedListingScreen({
+    super.key,
+    required this.api,
+    required this.draft,
+    required this.store,
+    required this.copy,
+  });
+  final ListingSessionApi api;
+  final ListingDraft draft;
+  final ListingStore store;
+  final QuickCopy copy;
+
+  @override
+  State<ConnectedListingScreen> createState() => _ConnectedListingScreenState();
+}
+
+class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
+  Map<String, dynamic>? _state;
+  bool _busy = true;
+  String? _error;
+  String? _editGroup;
+  Timer? _poll;
+  String get id => widget.draft.connectedSessionId!;
+  Map<String, dynamic> get _data =>
+      Map<String, dynamic>.from(_state?['draft'] as Map? ?? {});
+  String t(String en, String hi, String mr) => widget.copy.t(en, hi, mr);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(
+      _run(() => widget.api.startOrResume(widget.draft, widget.copy.language)),
+    );
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  void _schedulePoll() {
+    _poll?.cancel();
+    if (const {'QUEUED', 'PROCESSING'}.contains(_state?['status'])) {
+      _poll = Timer(const Duration(seconds: 2), () {
+        if (mounted) unawaited(_run(() => widget.api.get(id), silent: true));
+      });
+    }
+  }
+
+  Future<void> _run(
+    Future<Map<String, dynamic>> Function() operation, {
+    bool silent = false,
+  }) async {
+    _poll?.cancel();
+    if (!silent && mounted) {
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
+    }
+    try {
+      final result = await operation();
+      if (!mounted) return;
+      setState(() {
+        _state = result;
+        _error = null;
+        _editGroup = null;
+      });
+      if (result['status'] == 'APPROVED_LOCAL') {
+        await _saveReceipt(Map<String, dynamic>.from(result['receipt'] as Map));
+      }
+    } on ListingSessionException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message);
+        if (error.status == 409) {
+          try {
+            final fresh = await widget.api.get(id);
+            if (mounted)
+              setState(() {
+                _state = fresh;
+                _editGroup = null;
+              });
+          } catch (_) {
+            /* retain last visible state until explicit refresh */
+          }
+        }
+      }
+    } catch (_) {
+      if (mounted)
+        setState(
+          () => _error = t(
+            'Could not connect or save. Your original draft is retained. Try again.',
+            'कनेक्शन या सहेजने में समस्या। मूल ड्राफ्ट सुरक्षित है। फिर कोशिश करें।',
+            'कनेक्शन किंवा जतन करण्यात अडचण. मूळ मसुदा सुरक्षित आहे. पुन्हा प्रयत्न करा.',
+          ),
+        );
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        if (_error == null) _schedulePoll();
+      }
+    }
+  }
+
+  Future<void> _saveReceipt(Map<String, dynamic> receipt) async {
+    final d = widget.draft;
+    if (d.connectedReceipt?['session_revision'] !=
+        receipt['session_revision']) {
+      d.changed();
+      d.connectedReceipt = receipt;
+      d.name = receipt['product_name'] as String? ?? '';
+      d.material = (receipt['materials'] as List? ?? []).join(', ');
+      d.size = receipt['dimensions'] as String? ?? '';
+      d.price = '${receipt['final_price_inr']}';
+      d.stock = '${receipt['stock_count']}';
+      d.materialCandidates.clear();
+      d.approvedRevision = d.revision;
+    }
+    await widget.store.save(d);
+  }
+
+  Future<void> _answer(Map<String, dynamic> answers) =>
+      _run(() => widget.api.answer(id, _state!['revision'] as int, answers));
+
+  Future<void> _retry({bool skipVoice = false}) => _run(
+    () =>
+        widget.api.retry(id, _state!['revision'] as int, skipVoice: skipVoice),
+  );
+
+  Widget _card(List<Widget> children) => Container(
+    padding: const EdgeInsets.all(16),
+    margin: const EdgeInsets.only(bottom: 14),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    ),
+  );
+
+  Widget _title(String value) => Text(
+    value,
+    style: const TextStyle(
+      fontSize: 22,
+      color: ink,
+      fontWeight: FontWeight.w800,
+    ),
+  );
+
+  String _stageLabel(String? stage) => switch (stage) {
+    'photos' => t(
+      'Checking photo quality',
+      'फोटो की गुणवत्ता जाँच रहे हैं',
+      'फोटोची गुणवत्ता तपासत आहोत',
+    ),
+    'visual_analysis' => t(
+      'Looking at your product',
+      'उत्पाद देख रहे हैं',
+      'उत्पादन पाहत आहोत',
+    ),
+    'story' || 'voice' => t(
+      'Processing your story',
+      'आपकी बात समझ रहे हैं',
+      'तुमची गोष्ट समजून घेत आहोत',
+    ),
+    'fusion' => t(
+      'Preparing the details',
+      'जानकारी तैयार कर रहे हैं',
+      'माहिती तयार करत आहोत',
+    ),
+    _ => t(
+      'Preparing your listing',
+      'सूची तैयार कर रहे हैं',
+      'नोंद तयार करत आहोत',
+    ),
+  };
+
+  List<Widget> _body() {
+    final state = _state;
+    if (state == null)
+      return [
+        _title(
+          t(
+            'Preparing your listing',
+            'सूची तैयार कर रहे हैं',
+            'नोंद तयार करत आहोत',
+          ),
+        ),
+        if (_busy) const LinearProgressIndicator(),
+      ];
+    final status = state['status'];
+    if (status == 'QUEUED' || status == 'PROCESSING')
+      return [
+        _title(_stageLabel(state['stage'] as String?)),
+        const SizedBox(height: 16),
+        const LinearProgressIndicator(),
+        const SizedBox(height: 16),
+        Text(
+          t(
+            'You can leave and resume later. Nothing will be published.',
+            'बाद में वापस आ सकते हैं। कुछ भी प्रकाशित नहीं होगा।',
+            'नंतर परत येऊ शकता. काहीही प्रकाशित होणार नाही.',
+          ),
+        ),
+      ];
+    if (status == 'ACTION_REQUIRED' || status == 'RETRYABLE')
+      return [
+        _title(t('Needs your attention', 'आपका ध्यान चाहिए', 'तुमचे लक्ष हवे')),
+        for (final warning in state['warnings'] as List? ?? [])
+          Text('$warning'),
+        if (status == 'RETRYABLE') ...[
+          FilledButton(
+            onPressed: _busy ? null : () => _retry(),
+            child: Text(t('Retry', 'फिर कोशिश करें', 'पुन्हा प्रयत्न करा')),
+          ),
+          if (const {'voice', 'story', 'interrupted'}.contains(state['stage']))
+            OutlinedButton(
+              onPressed: _busy ? null : () => _retry(skipVoice: true),
+              child: Text(
+                t(
+                  'Continue without voice',
+                  'बिना आवाज़ आगे बढ़ें',
+                  'आवाजाशिवाय पुढे जा',
+                ),
+              ),
+            ),
+        ],
+        OutlinedButton(
+          onPressed: _busy ? null : () => Navigator.pop(context, true),
+          child: Text(
+            t('Return to my photos', 'फोटो पर लौटें', 'फोटोवर परत जा'),
+          ),
+        ),
+      ];
+    if (status == 'APPROVED_LOCAL')
+      return [
+        _title(
+          t(
+            'Saved on the private server',
+            'निजी सर्वर पर सहेजा गया',
+            'खाजगी सर्व्हरवर जतन झाले',
+          ),
+        ),
+        Text(
+          t(
+            'Not submitted to any marketplace.',
+            'किसी बाज़ार में नहीं भेजा गया।',
+            'कोणत्याही बाजारात पाठवले नाही.',
+          ),
+        ),
+        _summary(Map<String, dynamic>.from(state['receipt'] as Map)),
+        FilledButton(
+          onPressed: _busy ? null : () => Navigator.pop(context, false),
+          child: Text(t('Done', 'पूर्ण', 'पूर्ण')),
+        ),
+      ];
+    final question = Map<String, dynamic>.from(state['question'] as Map? ?? {});
+    final field = question['field'] as String?;
+    final reviewFields = (state['review_fields'] as List? ?? []).cast<String>();
+    return [
+      _title(
+        t(
+          'Check your product details',
+          'उत्पाद की जानकारी जाँचें',
+          'उत्पादनाची माहिती तपासा',
+        ),
+      ),
+      Text(
+        t(
+          'Suggestions are not confirmed facts. Correct or omit anything uncertain.',
+          'सुझाव पक्के तथ्य नहीं हैं। गलत या अनिश्चित जानकारी बदलें या हटाएँ।',
+          'सूचना निश्चित तथ्य नाहीत. चुकीची किंवा अनिश्चित माहिती बदला किंवा वगळा.',
+        ),
+      ),
+      const SizedBox(height: 12),
+      if ((state['story_text'] as String? ?? '').trim().isNotEmpty ||
+          (state['voice_transcript'] as String? ?? '').trim().isNotEmpty)
+        _card([
+          Text(
+            t('Your original story', 'आपकी मूल बात', 'तुमची मूळ गोष्ट'),
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+          Text(state['story_text'] as String? ?? ''),
+          if ((state['voice_transcript'] as String? ?? '').isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              t(
+                'Voice transcript (check for mistakes)',
+                'आवाज़ का लेखन (गलतियाँ जाँचें)',
+                'आवाजाचे लिप्यंतरण (चुका तपासा)',
+              ),
+            ),
+            Text(state['voice_transcript'] as String),
+          ],
+        ]),
+      if (_editGroup == 'identity' ||
+          (_editGroup == null && _identity.contains(field)))
+        _card([
+          _IdentityForm(
+            key: ValueKey('identity-${state['revision']}'),
+            data: _data,
+            copy: widget.copy,
+            busy: _busy,
+            onSubmit: _answer,
+          ),
+        ])
+      else if (_editGroup == 'money' ||
+          (_editGroup == null && _money.contains(field)))
+        _card([
+          _PriceForm(
+            key: ValueKey('price-${state['revision']}'),
+            data: _data,
+            stock: state['stock_count'],
+            costPaise: state['cost_paise'],
+            copy: widget.copy,
+            busy: _busy,
+            onSubmit: _answer,
+          ),
+        ])
+      else if (_editGroup == 'material' ||
+          (field != null && status == 'NEEDS_INPUT'))
+        _card([
+          _QuestionForm(
+            key: ValueKey('question-${state['revision']}-$_editGroup'),
+            question: _editGroup == 'material'
+                ? {
+                    'field': 'materials',
+                    'prompt': 'Add or omit material',
+                    'optional': true,
+                    'value': _data['materials'],
+                    'options': <dynamic>[],
+                  }
+                : question,
+            copy: widget.copy,
+            busy: _busy,
+            onSubmit: _answer,
+          ),
+        ]),
+      _summary({..._data, 'stock_count': state['stock_count']}),
+      if (reviewFields.isNotEmpty)
+        Text(
+          t(
+            '${reviewFields.length} details still need attention',
+            '${reviewFields.length} जानकारी बाकी हैं',
+            '${reviewFields.length} माहिती बाकी आहे',
+          ),
+        ),
+      if (status == 'READY_TO_APPROVE' && _editGroup == null) ...[
+        FilledButton(
+          onPressed: _busy
+              ? null
+              : () => _run(
+                  () => widget.api.approve(id, state['revision'] as int),
+                ),
+          child: Text(
+            t(
+              'Approve & save locally',
+              'पुष्टि करके सहेजें',
+              'पुष्टी करून जतन करा',
+            ),
+          ),
+        ),
+        Text(
+          t(
+            'Nothing will be submitted to a marketplace.',
+            'कुछ भी बाज़ार में नहीं भेजा जाएगा।',
+            'काहीही बाजारात पाठवले जाणार नाही.',
+          ),
+        ),
+      ],
+      if (_editGroup == null)
+        Wrap(
+          spacing: 8,
+          children: [
+            OutlinedButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() => _editGroup = 'identity'),
+              child: Text(t('Edit details', 'जानकारी बदलें', 'माहिती बदला')),
+            ),
+            OutlinedButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() => _editGroup = 'money'),
+              child: Text(
+                t(
+                  'Edit price & quantity',
+                  'कीमत और मात्रा बदलें',
+                  'किंमत व संख्या बदला',
+                ),
+              ),
+            ),
+            OutlinedButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() => _editGroup = 'material'),
+              child: Text(t('Edit material', 'सामग्री बदलें', 'साहित्य बदला')),
+            ),
+          ],
+        )
+      else
+        TextButton(
+          onPressed: _busy ? null : () => setState(() => _editGroup = null),
+          child: Text(t('Cancel edit', 'बदलाव रद्द करें', 'बदल रद्द करा')),
+        ),
+    ];
+  }
+
+  Widget _summary(Map<String, dynamic> data) => _card([
+    Text(
+      '${data['product_name'] ?? ''}',
+      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+    ),
+    if (data['description_en'] != null) Text('${data['description_en']}'),
+    if (data['category'] != null) Text('${data['category']}'),
+    if ((data['materials'] as List? ?? []).isNotEmpty)
+      Text((data['materials'] as List).join(', ')),
+    if (data['dimensions'] != null) Text('${data['dimensions']}'),
+    if (data['final_price_inr'] != null) Text('₹${data['final_price_inr']}'),
+    if (data['stock_count'] != null)
+      Text('${data['stock_count']} ${t('items', 'वस्तुएँ', 'वस्तू')}'),
+  ]);
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: cream,
+    appBar: AppBar(
+      backgroundColor: cream,
+      foregroundColor: ink,
+      title: Text(t('Product listing', 'उत्पाद सूची', 'उत्पादन नोंद')),
+    ),
+    body: SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 600),
+          child: ListView(
+            padding: const EdgeInsets.all(18),
+            children: [
+              if (_error != null)
+                _card([
+                  Text(_error!, style: const TextStyle(color: Colors.red)),
+                  TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _run(
+                            () => widget.api.startOrResume(
+                              widget.draft,
+                              widget.copy.language,
+                            ),
+                          ),
+                    child: Text(
+                      t('Refresh / reconnect', 'फिर जोड़ें', 'पुन्हा जोडा'),
+                    ),
+                  ),
+                ]),
+              if (_busy && _state != null) const LinearProgressIndicator(),
+              ..._body(),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _IdentityForm extends StatefulWidget {
+  const _IdentityForm({
+    super.key,
+    required this.data,
+    required this.copy,
+    required this.busy,
+    required this.onSubmit,
+  });
+  final Map<String, dynamic> data;
+  final QuickCopy copy;
+  final bool busy;
+  final Future<void> Function(Map<String, dynamic>) onSubmit;
+  @override
+  State<_IdentityForm> createState() => _IdentityFormState();
+}
+
+class _IdentityFormState extends State<_IdentityForm> {
+  late final name = TextEditingController(
+    text: widget.data['product_name'] as String? ?? '',
+  );
+  late final category = TextEditingController(
+    text: widget.data['category'] as String? ?? '',
+  );
+  late final description = TextEditingController(
+    text: widget.data['description_en'] as String? ?? '',
+  );
+  late String? domain = _domains.contains(widget.data['domain_code'])
+      ? widget.data['domain_code'] as String
+      : null;
+  String t(String en, String hi, String mr) => widget.copy.t(en, hi, mr);
+
+  @override
+  void dispose() {
+    name.dispose();
+    category.dispose();
+    description.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _input(
+        name,
+        t('Product name', 'उत्पाद का नाम', 'उत्पादनाचे नाव'),
+        widget.busy,
+      ),
+      _input(
+        category,
+        t('Product type', 'उत्पाद का प्रकार', 'उत्पादनाचा प्रकार'),
+        widget.busy,
+      ),
+      DropdownButtonFormField<String>(
+        initialValue: domain,
+        isExpanded: true,
+        decoration: InputDecoration(
+          labelText: t('Product group', 'उत्पाद समूह', 'उत्पादन गट'),
+          border: const OutlineInputBorder(),
+        ),
+        items: List.generate(
+          _domains.length,
+          (i) => DropdownMenuItem(
+            value: _domains[i],
+            child: Text(_domainNames(widget.copy)[i]),
+          ),
+        ),
+        onChanged: widget.busy
+            ? null
+            : (value) => setState(() => domain = value),
+      ),
+      const SizedBox(height: 12),
+      _input(
+        description,
+        t('Customer description', 'ग्राहक के लिए विवरण', 'ग्राहकासाठी वर्णन'),
+        widget.busy,
+        lines: 3,
+      ),
+      if (description.text.trim().isEmpty)
+        TextButton(
+          onPressed: widget.busy
+              ? null
+              : () => setState(() => description.text = name.text),
+          child: Text(
+            t(
+              'Use only the product name',
+              'केवल उत्पाद का नाम उपयोग करें',
+              'फक्त उत्पादनाचे नाव वापरा',
+            ),
+          ),
+        ),
+      FilledButton(
+        onPressed: widget.busy || domain == null
+            ? null
+            : () {
+                FocusScope.of(context).unfocus();
+                unawaited(
+                  widget.onSubmit({
+                    'product_name': name.text,
+                    'category': category.text,
+                    'domain_code': domain,
+                    'description_en': description.text,
+                  }),
+                );
+              },
+        child: Text(
+          t(
+            'Confirm these details',
+            'इस जानकारी की पुष्टि करें',
+            'या माहितीची पुष्टी करा',
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+Widget _input(
+  TextEditingController controller,
+  String label,
+  bool busy, {
+  int lines = 1,
+  bool numeric = false,
+}) => Padding(
+  padding: const EdgeInsets.only(bottom: 12),
+  child: TextField(
+    controller: controller,
+    enabled: !busy,
+    maxLines: lines,
+    keyboardType: numeric
+        ? const TextInputType.numberWithOptions(decimal: true)
+        : TextInputType.text,
+    decoration: InputDecoration(
+      labelText: label,
+      border: const OutlineInputBorder(),
+    ),
+  ),
+);
+
+class _PriceForm extends StatefulWidget {
+  const _PriceForm({
+    super.key,
+    required this.data,
+    this.stock,
+    this.costPaise,
+    required this.copy,
+    required this.busy,
+    required this.onSubmit,
+  });
+  final Map<String, dynamic> data;
+  final dynamic stock;
+  final dynamic costPaise;
+  final QuickCopy copy;
+  final bool busy;
+  final Future<void> Function(Map<String, dynamic>) onSubmit;
+  @override
+  State<_PriceForm> createState() => _PriceFormState();
+}
+
+class _PriceFormState extends State<_PriceForm> {
+  late final price = TextEditingController(
+    text: widget.data['final_price_inr']?.toString() ?? '',
+  );
+  late final stock = TextEditingController(
+    text: widget.stock?.toString() ?? '',
+  );
+  late final cost = TextEditingController(
+    text: widget.costPaise is num ? '${widget.costPaise / 100}' : '',
+  );
+  String t(String en, String hi, String mr) => widget.copy.t(en, hi, mr);
+  @override
+  void dispose() {
+    price.dispose();
+    stock.dispose();
+    cost.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _input(
+        price,
+        t('Selling price (₹)', 'बिक्री मूल्य (₹)', 'विक्री किंमत (₹)'),
+        widget.busy,
+        numeric: true,
+      ),
+      _input(
+        stock,
+        t('Available quantity', 'उपलब्ध मात्रा', 'उपलब्ध संख्या'),
+        widget.busy,
+        numeric: true,
+      ),
+      _input(
+        cost,
+        t(
+          'Your total cost (optional)',
+          'आपकी लागत (वैकल्पिक)',
+          'तुमचा खर्च (ऐच्छिक)',
+        ),
+        widget.busy,
+        numeric: true,
+      ),
+      FilledButton(
+        onPressed: widget.busy
+            ? null
+            : () {
+                FocusScope.of(context).unfocus();
+                unawaited(
+                  widget.onSubmit({
+                    'final_price_inr': price.text,
+                    'stock_count': stock.text,
+                    'cost_inr': cost.text,
+                  }),
+                );
+              },
+        child: Text(
+          t(
+            'Confirm price & quantity',
+            'कीमत और मात्रा पुष्टि करें',
+            'किंमत व संख्या पुष्टी करा',
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+class _QuestionForm extends StatefulWidget {
+  const _QuestionForm({
+    super.key,
+    required this.question,
+    required this.copy,
+    required this.busy,
+    required this.onSubmit,
+  });
+  final Map<String, dynamic> question;
+  final QuickCopy copy;
+  final bool busy;
+  final Future<void> Function(Map<String, dynamic>) onSubmit;
+  @override
+  State<_QuestionForm> createState() => _QuestionFormState();
+}
+
+class _QuestionFormState extends State<_QuestionForm> {
+  late final input = TextEditingController(
+    text: switch (widget.question['value']) {
+      List values => values.join(', '),
+      Map value => value['raw_text']?.toString() ?? '',
+      Object value => value.toString(),
+      null => '',
+    },
+  );
+  String get field => widget.question['field'] as String;
+  @override
+  void dispose() {
+    input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text(
+        '${widget.question['prompt']}',
+        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+      ),
+      const SizedBox(height: 8),
+      for (final option in widget.question['options'] as List? ?? [])
+        OutlinedButton(
+          onPressed: widget.busy
+              ? null
+              : () => widget.onSubmit({field: option['value']}),
+          child: Text('${option['label']}'),
+        ),
+      if (field != 'certification_seals') ...[
+        _input(
+          input,
+          widget.copy.t('Your answer', 'आपका उत्तर', 'तुमचे उत्तर'),
+          widget.busy,
+        ),
+        FilledButton(
+          onPressed: widget.busy
+              ? null
+              : () => widget.onSubmit({field: input.text}),
+          child: Text(widget.copy.t('Confirm', 'पुष्टि करें', 'पुष्टी करा')),
+        ),
+        if (widget.question['optional'] == true &&
+            (widget.question['options'] as List? ?? []).isEmpty)
+          TextButton(
+            onPressed: widget.busy
+                ? null
+                : () => widget.onSubmit({field: null}),
+            child: Text(widget.copy.t('Omit detail', 'छोड़ें', 'वगळा')),
+          ),
+      ],
+    ],
+  );
+}
