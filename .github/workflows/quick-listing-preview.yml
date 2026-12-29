@@ -27,3 +27,5 @@ jobs:
         run: flutter analyze lib/views/quick_listing lib/app.dart lib/config/routes.dart test/models/quick_listing_draft_test.dart test/services/quick_listing_store_test.dart test/widgets/quick_listing_flow_test.dart
       - name: Run preview unit and widget tests
         run: flutter test test/models/quick_listing_draft_test.dart test/services/quick_listing_store_test.dart test/widgets/quick_listing_flow_test.dart
+      - name: Run all existing Flutter regression tests
+        run: flutter test
