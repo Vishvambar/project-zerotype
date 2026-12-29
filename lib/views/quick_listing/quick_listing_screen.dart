@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../services/audio_service.dart';
@@ -28,6 +30,8 @@ class QuickListingScreen extends StatefulWidget {
     this.audio,
     this.connectedApi,
     this.endpoint = listingApiEndpoint,
+    this.startAtCapture = false,
+    this.pickPhoto,
   });
   final ListingDraft draft;
   final ListingStore store;
@@ -35,6 +39,8 @@ class QuickListingScreen extends StatefulWidget {
   final AudioService? audio;
   final ListingSessionApi? connectedApi;
   final String endpoint;
+  final bool startAtCapture;
+  final Future<XFile?> Function(ImageSource)? pickPhoto;
   @override
   State<QuickListingScreen> createState() => _QuickListingScreenState();
 }
@@ -75,6 +81,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
   String? _error;
   Timer? _recordingLimit;
   bool _manualOnly = false;
+  bool _cameraSettingsNeeded = false;
   bool get _canConnect =>
       !kIsWeb &&
       !draft.demo &&
@@ -89,7 +96,8 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       _step = 3;
       _reviewedRevision = draft.revision;
       _saved = true;
-    } else if (draft.photos.isNotEmpty || draft.demo) {
+    } else if (!widget.startAtCapture &&
+        (draft.photos.isNotEmpty || draft.demo)) {
       _step = draft.storyStepCompleted ? 2 : 1;
     }
   }
@@ -147,24 +155,94 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _cameraSettingsNeeded = false;
     });
+    final store = widget.store;
+    var journaled = false;
     try {
-      final file = await _picker.pickImage(source: source);
-      if (file == null) return;
-      final photo = await widget.store.retainPhoto(draft.id, file);
-      if (mounted) _edit(() => draft.photos.add(photo));
+      if (source == ImageSource.camera &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          widget.pickPhoto == null) {
+        final permission = await Permission.camera.request();
+        if (!mounted) return;
+        if (!permission.isGranted) {
+          setState(() {
+            _cameraSettingsNeeded = permission.isPermanentlyDenied;
+            _error = t(
+              'Allow camera access, or choose a photo from Gallery.',
+              'कैमरे की अनुमति दें या गैलरी से फोटो चुनें।',
+              'कॅमेऱ्याला परवानगी द्या किंवा गॅलरीतून फोटो निवडा.',
+            );
+          });
+          return;
+        }
+      }
+      await store.beginPhotoPick(draft);
+      journaled = true;
+      final file =
+          await (widget.pickPhoto?.call(source) ??
+              _picker.pickImage(source: source));
+      if (!mounted) return; // Home restores a lost photo against the journal.
+      if (file == null) {
+        setState(
+          () => _error = t(
+            'No photo was returned. Try again or choose from Gallery.',
+            'फोटो वापस नहीं आई। फिर कोशिश करें या गैलरी से चुनें।',
+            'फोटो मिळाला नाही. पुन्हा प्रयत्न करा किंवा गॅलरीतून निवडा.',
+          ),
+        );
+        return;
+      }
+      await store.finishPhotoPick(draft, file);
+      if (mounted) {
+        setState(() {
+          _saved = false;
+          _error = null;
+        });
+      }
+    } on FormatException {
+      if (mounted) {
+        setState(
+          () => _error = t(
+            'Use a readable JPEG, PNG or WebP photo under 20 MB.',
+            '20 MB से छोटी JPEG, PNG या WebP फोटो चुनें।',
+            '20 MB पेक्षा लहान JPEG, PNG किंवा WebP फोटो निवडा.',
+          ),
+        );
+      }
+    } on PlatformException {
+      if (mounted) {
+        setState(
+          () => _error = t(
+            'Camera or gallery could not return the photo. Check permissions and try again.',
+            'कैमरा या गैलरी फोटो नहीं दे सकी। अनुमति जाँचें और फिर कोशिश करें।',
+            'कॅमेरा किंवा गॅलरीने फोटो दिला नाही. परवानगी तपासून पुन्हा प्रयत्न करा.',
+          ),
+        );
+      }
     } catch (_) {
       if (mounted) {
         setState(
           () => _error = t(
-            'Photo could not be opened. Choose a clear image or try again.',
-            'फोटो नहीं खुली। स्पष्ट फोटो चुनें या फिर कोशिश करें।',
-            'फोटो उघडला नाही. स्पष्ट फोटो निवडा किंवा पुन्हा प्रयत्न करा.',
+            'Could not import or save the photo. Try again.',
+            'फोटो खोल या सहेज नहीं पाए। फिर कोशिश करें।',
+            'फोटो उघडता किंवा जतन करता आला नाही. पुन्हा प्रयत्न करा.',
           ),
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        // If Android destroyed this activity, leave the journal for the new one.
+        if (journaled) {
+          try {
+            await store.clearPhotoPick(draft.id);
+          } catch (_) {
+            // A saved newer draft prevents duplicate import during recovery.
+          }
+        }
+        if (mounted) setState(() => _busy = false);
+      }
     }
   }
 
@@ -785,6 +863,17 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
         label: Text(t('Take photo', 'फोटो लें', 'फोटो घ्या')),
         style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
       ),
+      if (_cameraSettingsNeeded)
+        TextButton(
+          onPressed: () => openAppSettings(),
+          child: Text(
+            t(
+              'Open camera permission settings',
+              'कैमरा अनुमति सेटिंग खोलें',
+              'कॅमेरा परवानगी सेटिंग उघडा',
+            ),
+          ),
+        ),
       OutlinedButton.icon(
         onPressed: draft.demo || _busy || _recording || draft.photos.length >= 3
             ? null

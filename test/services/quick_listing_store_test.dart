@@ -1,10 +1,97 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:project_zerotype/views/quick_listing/listing_draft.dart';
 import 'package:project_zerotype/views/quick_listing/listing_store.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test(
+    'recover pending first photo into the identical draft and only once',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('camera-recovery-');
+      addTearDown(() => temp.delete(recursive: true));
+      final store = ListingStore(namespace: 'one', mediaRoot: () async => temp);
+      final original = ListingDraft();
+      await store.beginPhotoPick(original);
+      expect(await ListingStore(namespace: 'two').pendingPhotoDraft(), isNull);
+      final afterRestart = ListingStore(
+        namespace: 'one',
+        mediaRoot: () async => temp,
+      );
+      final recovered = (await afterRestart.pendingPhotoDraft())!;
+      expect(recovered.id, original.id);
+      expect(recovered.revision, original.revision);
+
+      final bytes = Uint8List.fromList(
+        img.encodeJpg(img.Image(width: 1600, height: 1200)),
+      );
+      // Some camera applications return an unexpected filename or extension.
+      await afterRestart.finishPhotoPick(
+        recovered,
+        XFile.fromData(bytes, name: 'camera.tmp'),
+      );
+      final saved = (await afterRestart.load()).single;
+      expect(saved.id, original.id);
+      expect(saved.photos.length, 1);
+      final photo = saved.photos.single;
+      expect(photo.originalPath, endsWith('.jpg'));
+      expect(
+        await File(photo.originalPath!).readAsBytes(),
+        orderedEquals(bytes),
+      );
+      final thumbnail = img.decodePng(photo.bytes)!;
+      expect(thumbnail.width, 400);
+      expect(thumbnail.height, 300);
+      expect(await afterRestart.pendingPhotoDraft(), isNull);
+    },
+  );
+
+  test('newer revision prevents accidental duplicate recovery', () async {
+    final store = ListingStore();
+    final draft = ListingDraft();
+    await store.beginPhotoPick(draft);
+    draft.photos.add(
+      const ListingPhoto(id: 'already-saved', thumbnail: 'AA=='),
+    );
+    draft.changed();
+    await store.save(
+      draft,
+    ); // simulate crash between durable save and journal cleanup
+    expect(await store.pendingPhotoDraft(), isNull);
+    expect((await store.load()).single.photos.length, 1);
+  });
+
+  test(
+    'canceling first capture clears journal without creating empty draft',
+    () async {
+      final store = ListingStore();
+      final draft = ListingDraft();
+      await store.beginPhotoPick(draft);
+      await store.clearPhotoPick(draft.id);
+      expect(await store.pendingPhotoDraft(), isNull);
+      expect(await store.load(), isEmpty);
+    },
+  );
+
+  test('invalid camera bytes cannot be silently renamed to JPEG', () async {
+    final store = ListingStore();
+    final draft = ListingDraft();
+    await expectLater(
+      store.retainPhoto(
+        draft.id,
+        XFile.fromData(Uint8List.fromList([1, 2, 3]), name: 'fake.jpg'),
+      ),
+      throwsFormatException,
+    );
+  });
 
   test(
     'queued local edits are saved in order and keep same identifier',

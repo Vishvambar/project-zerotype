@@ -1,4 +1,8 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../config/routes.dart';
@@ -12,8 +16,9 @@ import 'quick_listing_screen.dart';
 
 /// Standalone local-first artisan workspace; live operations are not connected.
 class QuickListingHome extends StatefulWidget {
-  const QuickListingHome({super.key, this.store});
+  const QuickListingHome({super.key, this.store, this.retrieveLostPhoto});
   final ListingStore? store;
+  final Future<LostDataResponse> Function()? retrieveLostPhoto;
   @override
   State<QuickListingHome> createState() => _QuickListingHomeState();
 }
@@ -39,6 +44,64 @@ class _QuickListingHomeState extends State<QuickListingHome> {
       _namespace = namespace;
       _store = widget.store ?? ListingStore(namespace: namespace);
       _drafts = _store.load();
+      final store = _store;
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && identical(_store, store)) {
+            unawaited(_restoreCapture(store));
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _restoreCapture(ListingStore store) async {
+    ListingDraft? draft;
+    try {
+      draft = await store.pendingPhotoDraft();
+      if (draft == null) return;
+      final recovered =
+          await (widget.retrieveLostPhoto?.call() ??
+              ImagePicker().retrieveLostData());
+      final single = recovered.file;
+      final files = recovered.files ?? (single == null ? <XFile>[] : [single]);
+      if (files.isEmpty) {
+        await store.clearPhotoPick(draft.id);
+        if (recovered.exception != null) throw recovered.exception!;
+        return;
+      }
+      await store.finishPhotoPick(draft, files.first);
+      if (!mounted || !identical(_store, store)) return;
+      _reload();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            t(
+              'Camera photo recovered. Check it in your draft.',
+              'कैमरे की फोटो वापस मिल गई। ड्राफ्ट में जाँचें।',
+              'कॅमेऱ्याचा फोटो परत मिळाला. मसुद्यात तपासा.',
+            ),
+          ),
+        ),
+      );
+      if (ModalRoute.of(context)?.isCurrent == true) {
+        await _open(draft, startAtCapture: true);
+      }
+    } catch (_) {
+      if (draft != null) await store.clearPhotoPick(draft.id);
+      if (mounted && identical(_store, store)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              t(
+                'Could not recover the camera photo. Retake or choose from Gallery.',
+                'कैमरे की फोटो वापस नहीं मिली। फिर लें या गैलरी से चुनें।',
+                'कॅमेऱ्याचा फोटो मिळाला नाही. पुन्हा घ्या किंवा गॅलरीतून निवडा.',
+              ),
+            ),
+          ),
+        );
+      }
     }
   }
 
@@ -52,7 +115,7 @@ class _QuickListingHomeState extends State<QuickListingHome> {
   }
 
   /// Every new session receives its own ID; sample data cannot enter the real draft store.
-  Future<void> _open(ListingDraft draft) async {
+  Future<void> _open(ListingDraft draft, {bool startAtCapture = false}) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => QuickListingScreen(
@@ -60,6 +123,7 @@ class _QuickListingHomeState extends State<QuickListingHome> {
           store: _store,
           copy: _copy,
           endpoint: context.read<LanguageController>().listingEndpoint,
+          startAtCapture: startAtCapture,
         ),
       ),
     );
