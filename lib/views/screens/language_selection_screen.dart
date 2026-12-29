@@ -288,8 +288,9 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
                           ),
                         ),
                         onChanged: (_) {
-                          if (_endpointError != null)
+                          if (_endpointError != null) {
                             setState(() => _endpointError = null);
+                          }
                         },
                       ),
                       const SizedBox(height: 8),

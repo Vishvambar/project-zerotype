@@ -43,7 +43,12 @@ class _QuickListingHomeState extends State<QuickListingHome> {
   }
 
   void _reload() {
-    if (mounted) setState(() => _drafts = _store.load());
+    if (mounted) {
+      final drafts = _store.load();
+      setState(() {
+        _drafts = drafts;
+      });
+    }
   }
 
   /// Every new session receives its own ID; sample data cannot enter the real draft store.

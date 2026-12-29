@@ -69,7 +69,8 @@ void main() {
     expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
 
     final marathi = find.byKey(const ValueKey('language-mr'));
-    await tester.ensureVisible(marathi);
+    await Scrollable.ensureVisible(tester.element(marathi), alignment: 0.25);
+    await tester.pumpAndSettle();
     await tester.tap(marathi);
     await tester.pumpAndSettle();
     expect(find.text('पुढे जा'), findsOneWidget);
