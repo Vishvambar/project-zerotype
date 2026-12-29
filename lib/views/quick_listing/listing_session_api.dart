@@ -16,9 +16,8 @@ class ListingSessionException implements Exception {
 
 /// Explicit private development connection. Credentials live only in memory.
 class ListingSessionApi {
-  ListingSessionApi(String endpoint, {String apiKey = '', http.Client? client})
+  ListingSessionApi(String endpoint, {this.apiKey = '', http.Client? client})
     : base = Uri.parse(endpoint),
-      _apiKey = apiKey,
       _client = client ?? http.Client() {
     if (!const ['http', 'https'].contains(base.scheme) ||
         base.host.isEmpty ||
@@ -30,16 +29,29 @@ class ListingSessionApi {
   }
 
   final Uri base;
-  final String _apiKey;
+  final String apiKey;
   final http.Client _client;
   Map<String, String> get _headers => {
-    if (_apiKey.isNotEmpty) 'X-API-Key': _apiKey,
+    if (apiKey.isNotEmpty) 'X-API-Key': apiKey,
   };
 
   Uri _uri([String suffix = '']) => base.replace(
     path:
         '${base.path.replaceFirst(RegExp(r'/$'), '')}/api/v2/listing-sessions$suffix',
   );
+
+  Uri? studioPreviewUri(String id, String path) {
+    // Only the exact session's same-server derived marketplace image is allowed.
+    final prefix = '/storage/products/session-$id/marketplace/';
+    if (!path.startsWith(prefix) ||
+        !RegExp(r'^[A-Za-z0-9_-]+\.(?:webp|png|jpg|jpeg)$')
+            .hasMatch(path.substring(prefix.length))) {
+      return null;
+    }
+    return base.replace(
+      path: '${base.path.replaceFirst(RegExp(r'/$'), '')}$path',
+    );
+  }
 
   Map<String, dynamic> _decode(http.Response response, String sessionId) {
     if (response.statusCode != 200 && response.statusCode != 202) {
@@ -152,8 +164,14 @@ class ListingSessionApi {
     'skip_voice': skipVoice,
   });
 
-  Future<Map<String, dynamic>> approve(String id, int revision) =>
-      _mutate(id, 'approve', {'expected_revision': revision});
+  Future<Map<String, dynamic>> approve(
+    String id,
+    int revision, {
+    bool studioReviewed = false,
+  }) => _mutate(id, 'approve', {
+    'expected_revision': revision,
+    'studio_reviewed': studioReviewed,
+  });
 
   Future<Map<String, dynamic>> _mutate(
     String id,

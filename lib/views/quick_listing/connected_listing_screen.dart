@@ -6,7 +6,7 @@ import 'listing_draft.dart';
 import 'listing_session_api.dart';
 import 'listing_store.dart';
 import 'quick_listing_copy.dart';
-import 'quick_listing_screen.dart' show cream, ink, teal;
+import 'quick_listing_screen.dart' show cream, ink;
 
 const _domains = [
   'ONDC:RET10',
@@ -57,6 +57,7 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
   bool _busy = true;
   String? _error;
   String? _editGroup;
+  bool _studioLoaded = false;
   Timer? _poll;
   String get id => widget.draft.connectedSessionId!;
   Map<String, dynamic> get _data =>
@@ -101,6 +102,9 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
       final result = await operation();
       if (!mounted) return;
       setState(() {
+        if (_state?['studio_url'] != result['studio_url']) {
+          _studioLoaded = false;
+        }
         _state = result;
         _error = null;
         _editGroup = null;
@@ -114,18 +118,19 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
         if (error.status == 409) {
           try {
             final fresh = await widget.api.get(id);
-            if (mounted)
+            if (mounted) {
               setState(() {
                 _state = fresh;
                 _editGroup = null;
               });
+            }
           } catch (_) {
             /* retain last visible state until explicit refresh */
           }
         }
       }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = t(
             'Could not connect or save. Your original draft is retained. Try again.',
@@ -133,6 +138,7 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
             'कनेक्शन किंवा जतन करण्यात अडचण. मूळ मसुदा सुरक्षित आहे. पुन्हा प्रयत्न करा.',
           ),
         );
+      }
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -216,9 +222,52 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
     ),
   };
 
+  Widget _studioPreview(String path) {
+    final uri = widget.api.studioPreviewUri(id, path);
+    if (uri == null) {
+      return _card([
+        Text(
+          t(
+            'Studio preview unavailable',
+            'स्टूडियो फोटो उपलब्ध नहीं',
+            'स्टुडिओ फोटो उपलब्ध नाही',
+          ),
+        ),
+      ]);
+    }
+    return _card([
+      Text(
+        t('Check the prepared photo', 'तैयार फोटो जाँचें', 'तयार फोटो तपासा'),
+        style: const TextStyle(fontWeight: FontWeight.bold),
+      ),
+      Image.network(
+        uri.toString(),
+        height: 160,
+        fit: BoxFit.contain,
+        frameBuilder: (context, child, frame, synchronous) {
+          if ((frame != null || synchronous) && !_studioLoaded) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && !_studioLoaded) {
+                setState(() => _studioLoaded = true);
+              }
+            });
+          }
+          return child;
+        },
+        errorBuilder: (context, error, stack) => Text(
+          t(
+            'Could not load the photo. Reconnect before approval.',
+            'फोटो नहीं खुली। पुष्टि से पहले फिर जोड़ें।',
+            'फोटो उघडला नाही. पुष्टीपूर्वी पुन्हा जोडा.',
+          ),
+        ),
+      ),
+    ]);
+  }
+
   List<Widget> _body() {
     final state = _state;
-    if (state == null)
+    if (state == null) {
       return [
         _title(
           t(
@@ -229,8 +278,9 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
         ),
         if (_busy) const LinearProgressIndicator(),
       ];
+    }
     final status = state['status'];
-    if (status == 'QUEUED' || status == 'PROCESSING')
+    if (status == 'QUEUED' || status == 'PROCESSING') {
       return [
         _title(_stageLabel(state['stage'] as String?)),
         const SizedBox(height: 16),
@@ -244,7 +294,8 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
           ),
         ),
       ];
-    if (status == 'ACTION_REQUIRED' || status == 'RETRYABLE')
+    }
+    if (status == 'ACTION_REQUIRED' || status == 'RETRYABLE') {
       return [
         _title(t('Needs your attention', 'आपका ध्यान चाहिए', 'तुमचे लक्ष हवे')),
         for (final warning in state['warnings'] as List? ?? [])
@@ -273,7 +324,8 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
           ),
         ),
       ];
-    if (status == 'APPROVED_LOCAL')
+    }
+    if (status == 'APPROVED_LOCAL') {
       return [
         _title(
           t(
@@ -295,6 +347,7 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
           child: Text(t('Done', 'पूर्ण', 'पूर्ण')),
         ),
       ];
+    }
     final question = Map<String, dynamic>.from(state['question'] as Map? ?? {});
     final field = question['field'] as String?;
     final reviewFields = (state['review_fields'] as List? ?? []).cast<String>();
@@ -314,6 +367,8 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
         ),
       ),
       const SizedBox(height: 12),
+      if (state['studio_url'] is String)
+        _studioPreview(state['studio_url'] as String),
       if ((state['story_text'] as String? ?? '').trim().isNotEmpty ||
           (state['voice_transcript'] as String? ?? '').trim().isNotEmpty)
         _card([
@@ -388,10 +443,14 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
         ),
       if (status == 'READY_TO_APPROVE' && _editGroup == null) ...[
         FilledButton(
-          onPressed: _busy
+          onPressed: _busy || (state['studio_url'] != null && !_studioLoaded)
               ? null
               : () => _run(
-                  () => widget.api.approve(id, state['revision'] as int),
+                  () => widget.api.approve(
+                    id,
+                    state['revision'] as int,
+                    studioReviewed: _studioLoaded,
+                  ),
                 ),
           child: Text(
             t(

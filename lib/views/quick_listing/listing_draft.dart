@@ -89,8 +89,9 @@ class ListingDraft {
   bool approve(int expectedRevision) {
     if (connectedSessionId != null ||
         expectedRevision != revision ||
-        issues.isNotEmpty)
+        issues.isNotEmpty) {
       return false;
+    }
     approvedRevision = revision;
     return true;
   }

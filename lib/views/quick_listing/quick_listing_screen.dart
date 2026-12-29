@@ -639,8 +639,9 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
           : t('Skip for now', 'अभी छोड़ें', 'आत्ता वगळा');
     }
     if (_step == 2) {
-      if (draft.connectedSessionId != null)
+      if (draft.connectedSessionId != null) {
         return t('Resume AI listing', 'AI सूची जारी रखें', 'AI नोंद सुरू ठेवा');
+      }
       return t('See final product', 'अंतिम उत्पाद देखें', 'अंतिम उत्पादन पहा');
     }
     return t(
