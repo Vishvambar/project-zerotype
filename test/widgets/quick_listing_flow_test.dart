@@ -92,4 +92,21 @@ void main() {
       expect(restored.price, '450');
     },
   );
+
+  testWidgets('capture fits a narrow Marathi phone layout', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QuickListingScreen(
+          draft: ListingDraft(),
+          store: ListingStore(),
+          copy: const QuickCopy('mr'),
+        ),
+      ),
+    );
+    expect(find.text('तुमचे उत्पादन दाखवा'), findsOneWidget);
+    expect(find.text('फोटो घ्या'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
