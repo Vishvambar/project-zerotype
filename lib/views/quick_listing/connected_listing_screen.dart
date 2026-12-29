@@ -6,31 +6,10 @@ import 'package:flutter/material.dart';
 import 'listing_draft.dart';
 import 'listing_session_api.dart';
 import 'listing_store.dart';
+import 'listing_taxonomy.dart';
 import 'quick_listing_copy.dart';
 import 'quick_listing_screen.dart' show cream, ink;
 
-const _domains = [
-  'ONDC:RET10',
-  'ONDC:RET11',
-  'ONDC:RET12',
-  'ONDC:RET13',
-  'ONDC:RET14',
-  'ONDC:RET15',
-  'ONDC:RET16',
-  'ONDC:RET17',
-  'ONDC:RET18',
-];
-List<String> _domainNames(QuickCopy copy) => [
-  copy.t('Grocery', 'किराना', 'किराणा'),
-  copy.t('Food', 'खाद्य पदार्थ', 'खाद्यपदार्थ'),
-  copy.t('Clothing and textiles', 'कपड़े और वस्त्र', 'कपडे आणि वस्त्रे'),
-  copy.t('Beauty and personal care', 'सौंदर्य और देखभाल', 'सौंदर्य व काळजी'),
-  copy.t('Electronics', 'इलेक्ट्रॉनिक्स', 'इलेक्ट्रॉनिक्स'),
-  copy.t('Appliances', 'उपकरण', 'उपकरणे'),
-  copy.t('Crafts and home decor', 'हस्तकला और सजावट', 'हस्तकला व सजावट'),
-  copy.t('Agriculture', 'कृषि', 'शेती'),
-  copy.t('Health and wellness', 'स्वास्थ्य', 'आरोग्य'),
-];
 const _identity = {'product_name', 'category', 'domain_code', 'description_en'};
 const _money = {'final_price_inr', 'stock_count', 'cost_inr'};
 
@@ -158,6 +137,18 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
         receipt['session_revision']) {
       d.changed();
       d.connectedReceipt = receipt;
+      // The checked preview is cached locally; reopening does not need a key,
+      // a server connection, or another AI run. Approval remains saved even
+      // if optional preview caching fails.
+      final preview = _studioFuture;
+      if (_studioLoaded && preview != null) {
+        try {
+          d.approvedStudioThumbnail = await widget.store
+              .approvedStudioThumbnail(await preview);
+        } catch (_) {
+          // Original photos remain available in the saved snapshot.
+        }
+      }
       d.name = receipt['product_name'] as String? ?? '';
       d.material = (receipt['materials'] as List? ?? []).join(', ');
       d.size = receipt['dimensions'] as String? ?? '';
@@ -422,6 +413,8 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
           _IdentityForm(
             key: ValueKey('identity-${state['revision']}'),
             data: _data,
+            categoryOptions: state['category_options'] as Map?,
+            domainOptions: state['domain_options'] as List?,
             copy: widget.copy,
             busy: _busy,
             onSubmit: _answer,
@@ -433,6 +426,9 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
           _PriceForm(
             key: ValueKey('price-${state['revision']}'),
             data: _data,
+            suggestedPrice:
+                state['suggested_price_inr'] ??
+                (field == 'final_price_inr' ? question['value'] : null),
             stock: state['stock_count'],
             costPaise: state['cost_paise'],
             copy: widget.copy,
@@ -468,7 +464,9 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
             '${reviewFields.length} माहिती बाकी आहे',
           ),
         ),
-      if (status == 'READY_TO_APPROVE' && _editGroup == null) ...[
+      if (status == 'READY_TO_APPROVE' &&
+          _editGroup == null &&
+          reviewFields.isEmpty) ...[
         FilledButton(
           onPressed: _busy || (state['studio_url'] != null && !_studioLoaded)
               ? null
@@ -595,11 +593,15 @@ class _IdentityForm extends StatefulWidget {
   const _IdentityForm({
     super.key,
     required this.data,
+    this.categoryOptions,
+    this.domainOptions,
     required this.copy,
     required this.busy,
     required this.onSubmit,
   });
   final Map<String, dynamic> data;
+  final Map? categoryOptions;
+  final List? domainOptions;
   final QuickCopy copy;
   final bool busy;
   final Future<void> Function(Map<String, dynamic>) onSubmit;
@@ -617,9 +619,32 @@ class _IdentityFormState extends State<_IdentityForm> {
   late final description = TextEditingController(
     text: widget.data['description_en'] as String? ?? '',
   );
-  late String? domain = _domains.contains(widget.data['domain_code'])
+  Map<String, String> get domains {
+    final options = widget.domainOptions;
+    if (options != null) {
+      return _options(options).map(
+        (code, label) => MapEntry(
+          code,
+          listingDomainLabel(code, widget.copy, fallback: label),
+        ),
+      );
+    }
+    return Map.fromIterables(pilotDomainCodes, pilotDomainNames(widget.copy));
+  }
+
+  late String? domain = domains.containsKey(widget.data['domain_code'])
       ? widget.data['domain_code'] as String
       : null;
+  Map<String, String> get categories =>
+      _options(widget.categoryOptions?[domain] as List? ?? []);
+  bool get validCategory =>
+      widget.categoryOptions == null || categories.containsKey(category.text);
+
+  Map<String, String> _options(List options) => {
+    for (final option in options.whereType<Map>())
+      if (option['value'] is String && option['label'] is String)
+        option['value'] as String: option['label'] as String,
+  };
   String t(String en, String hi, String mr) => widget.copy.t(en, hi, mr);
 
   @override
@@ -639,11 +664,6 @@ class _IdentityFormState extends State<_IdentityForm> {
         t('Product name', 'उत्पाद का नाम', 'उत्पादनाचे नाव'),
         widget.busy,
       ),
-      _input(
-        category,
-        t('Product type', 'उत्पाद का प्रकार', 'उत्पादनाचा प्रकार'),
-        widget.busy,
-      ),
       DropdownButtonFormField<String>(
         initialValue: domain,
         isExpanded: true,
@@ -651,18 +671,50 @@ class _IdentityFormState extends State<_IdentityForm> {
           labelText: t('Product group', 'उत्पाद समूह', 'उत्पादन गट'),
           border: const OutlineInputBorder(),
         ),
-        items: List.generate(
-          _domains.length,
-          (i) => DropdownMenuItem(
-            value: _domains[i],
-            child: Text(_domainNames(widget.copy)[i]),
-          ),
-        ),
+        items: [
+          for (final option in domains.entries)
+            DropdownMenuItem(value: option.key, child: Text(option.value)),
+        ],
         onChanged: widget.busy
             ? null
-            : (value) => setState(() => domain = value),
+            : (value) => setState(() {
+                if (domain != value && widget.categoryOptions != null) {
+                  category.clear();
+                }
+                domain = value;
+              }),
       ),
       const SizedBox(height: 12),
+      if (widget.categoryOptions == null)
+        _input(
+          category,
+          t('Product type', 'उत्पाद का प्रकार', 'उत्पादनाचा प्रकार'),
+          widget.busy,
+        )
+      else ...[
+        DropdownButtonFormField<String>(
+          // Changing group resets the form field's retained selection.
+          key: ValueKey(domain),
+          initialValue: validCategory ? category.text : null,
+          isExpanded: true,
+          decoration: InputDecoration(
+            labelText: t(
+              'Product type',
+              'उत्पाद का प्रकार',
+              'उत्पादनाचा प्रकार',
+            ),
+            border: const OutlineInputBorder(),
+          ),
+          items: [
+            for (final option in categories.entries)
+              DropdownMenuItem(value: option.key, child: Text(option.value)),
+          ],
+          onChanged: widget.busy || domain == null || categories.isEmpty
+              ? null
+              : (value) => setState(() => category.text = value ?? ''),
+        ),
+        const SizedBox(height: 12),
+      ],
       _input(
         description,
         t('Customer description', 'ग्राहक के लिए विवरण', 'ग्राहकासाठी वर्णन'),
@@ -683,7 +735,7 @@ class _IdentityFormState extends State<_IdentityForm> {
           ),
         ),
       FilledButton(
-        onPressed: widget.busy || domain == null
+        onPressed: widget.busy || domain == null || !validCategory
             ? null
             : () {
                 FocusScope.of(context).unfocus();
@@ -736,6 +788,7 @@ class _PriceForm extends StatefulWidget {
     required this.data,
     this.stock,
     this.costPaise,
+    this.suggestedPrice,
     required this.copy,
     required this.busy,
     required this.onSubmit,
@@ -743,6 +796,7 @@ class _PriceForm extends StatefulWidget {
   final Map<String, dynamic> data;
   final dynamic stock;
   final dynamic costPaise;
+  final dynamic suggestedPrice;
   final QuickCopy copy;
   final bool busy;
   final Future<void> Function(Map<String, dynamic>) onSubmit;
@@ -751,8 +805,12 @@ class _PriceForm extends StatefulWidget {
 }
 
 class _PriceFormState extends State<_PriceForm> {
+  bool get hasSuggestion =>
+      widget.data['final_price_inr'] == null && widget.suggestedPrice != null;
   late final price = TextEditingController(
-    text: widget.data['final_price_inr']?.toString() ?? '',
+    text:
+        (widget.data['final_price_inr'] ?? widget.suggestedPrice)?.toString() ??
+        '',
   );
   late final stock = TextEditingController(
     text: widget.stock?.toString() ?? '',
@@ -773,6 +831,17 @@ class _PriceFormState extends State<_PriceForm> {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (hasSuggestion)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Text(
+            t(
+              'Suggested price from your story. Check or change it before confirming.',
+              'आपकी बात से सुझाई गई कीमत। पुष्टि से पहले जाँचें या बदलें।',
+              'तुमच्या गोष्टीवरून सुचवलेली किंमत. पुष्टीपूर्वी तपासा किंवा बदला.',
+            ),
+          ),
+        ),
       _input(
         price,
         t('Selling price (₹)', 'बिक्री मूल्य (₹)', 'विक्री किंमत (₹)'),
@@ -799,12 +868,40 @@ class _PriceFormState extends State<_PriceForm> {
         onPressed: widget.busy
             ? null
             : () {
+                final enteredPrice = ListingDraft.normalizeDigits(price.text)
+                    .trim();
+                final enteredStock = ListingDraft.normalizeDigits(stock.text)
+                    .trim();
+                final enteredCost = ListingDraft.normalizeDigits(cost.text)
+                    .trim();
+                final paise = ListingDraft.paise(enteredPrice);
+                final validStock =
+                    RegExp(r'^\d{1,6}$').hasMatch(enteredStock) &&
+                    (int.tryParse(enteredStock) ?? 0) > 0;
+                if (paise == null ||
+                    paise <= 0 ||
+                    !validStock ||
+                    (enteredCost.isNotEmpty &&
+                        ListingDraft.paise(enteredCost) == null)) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        t(
+                          'Enter a valid price and positive quantity before confirming.',
+                          'पुष्टि से पहले सही कीमत और मात्रा भरें।',
+                          'पुष्टीपूर्वी योग्य किंमत आणि संख्या भरा.',
+                        ),
+                      ),
+                    ),
+                  );
+                  return;
+                }
                 FocusScope.of(context).unfocus();
                 unawaited(
                   widget.onSubmit({
-                    'final_price_inr': price.text,
-                    'stock_count': stock.text,
-                    'cost_inr': cost.text,
+                    'final_price_inr': enteredPrice,
+                    'stock_count': enteredStock,
+                    'cost_inr': enteredCost,
                   }),
                 );
               },

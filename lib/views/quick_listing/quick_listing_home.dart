@@ -9,6 +9,7 @@ import '../../config/routes.dart';
 import '../../controllers/language_controller.dart';
 import '../../controllers/seller_profile_controller.dart';
 import '../screens/language_selection_screen.dart';
+import 'approved_product_screen.dart';
 import 'listing_draft.dart';
 import 'listing_store.dart';
 import 'quick_listing_copy.dart';
@@ -118,13 +119,15 @@ class _QuickListingHomeState extends State<QuickListingHome> {
   Future<void> _open(ListingDraft draft, {bool startAtCapture = false}) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => QuickListingScreen(
-          draft: draft,
-          store: _store,
-          copy: _copy,
-          endpoint: context.read<LanguageController>().listingEndpoint,
-          startAtCapture: startAtCapture,
-        ),
+        builder: (_) => draft.approved
+            ? ApprovedProductScreen(draft: draft, copy: _copy)
+            : QuickListingScreen(
+                draft: draft,
+                store: _store,
+                copy: _copy,
+                endpoint: context.read<LanguageController>().listingEndpoint,
+                startAtCapture: startAtCapture,
+              ),
       ),
     );
     _reload();

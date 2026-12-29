@@ -158,6 +158,14 @@ class ListingStore {
     await clearPhotoPick(draft.id);
   }
 
+  /// Cache only a bounded prepared preview, without modifying source photos.
+  Future<String> approvedStudioThumbnail(Uint8List bytes) async {
+    if (bytes.isEmpty || bytes.length > 20 * 1024 * 1024) {
+      throw const FormatException('Invalid prepared preview size');
+    }
+    return (await _thumbnail(bytes))['thumbnail'] as String;
+  }
+
   /// Persist the actual user photo on native devices, and only a review thumbnail on web.
   Future<ListingPhoto> retainPhoto(String draftId, XFile file) async {
     final length = await file.length();

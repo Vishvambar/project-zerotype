@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -51,6 +52,33 @@ void main() {
       expect(thumbnail.width, 400);
       expect(thumbnail.height, 300);
       expect(await afterRestart.pendingPhotoDraft(), isNull);
+    },
+  );
+
+  test(
+    'approved prepared photo is bounded and persists with the exact receipt',
+    () async {
+      final store = ListingStore();
+      final preview = await store.approvedStudioThumbnail(
+        Uint8List.fromList(img.encodeJpg(img.Image(width: 1600, height: 1200))),
+      );
+      final thumbnail = img.decodePng(base64Decode(preview))!;
+      expect(thumbnail.width, 400);
+      expect(thumbnail.height, 300);
+      final draft = ListingDraft()
+        ..name = 'Approved product'
+        ..connectedSessionId = 'test-session'
+        ..connectedReceipt = {'session_revision': 2}
+        ..approvedStudioThumbnail = preview
+        ..approvedRevision = 0;
+      await store.save(draft);
+      final restored = (await store.load()).single;
+      expect(restored.approved, isTrue);
+      expect(restored.connectedReceipt, draft.connectedReceipt);
+      expect(restored.approvedStudioThumbnail, preview);
+      restored.changed();
+      expect(restored.approvedStudioThumbnail, isNull);
+      expect(restored.approved, isFalse);
     },
   );
 

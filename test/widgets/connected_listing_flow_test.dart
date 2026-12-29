@@ -2,6 +2,10 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:project_zerotype/controllers/language_controller.dart';
+import 'package:project_zerotype/views/quick_listing/quick_listing_home.dart';
+import 'package:project_zerotype/views/quick_listing/approved_product_screen.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:project_zerotype/views/quick_listing/connected_listing_screen.dart';
@@ -43,10 +47,14 @@ void main() {
         'stage': 'review',
         'story_text': 'My handmade pot',
         'draft': fields,
-        'stock_count': revision == 2 ? 4 : null,
+        'suggested_price_inr': revision == 2 ? null : 150,
+        'stock_count': revision >= 1 ? 4 : null,
         'question': revision == 2
             ? null
-            : {'field': revision == 0 ? 'product_name' : 'final_price_inr'},
+            : {
+                'field': revision == 0 ? 'product_name' : 'final_price_inr',
+                if (revision == 1) 'value': 150,
+              },
         'review_fields': revision == 0
             ? [
                 'product_name',
@@ -128,14 +136,24 @@ void main() {
       );
       await Scrollable.ensureVisible(tester.element(price), alignment: 0.4);
       await tester.pumpAndSettle();
-      await tester.enterText(price, '150');
+      expect(tester.widget<TextField>(price).controller!.text, '150');
+      expect(
+        find.text(
+          'Suggested price from your story. Check or change it before confirming.',
+        ),
+        findsOneWidget,
+      );
+      expect(approved, isFalse);
+      expect(revision, 1);
+      expect(fields['final_price_inr'], isNull);
+      expect(find.text('Approve & save locally'), findsNothing);
       final stock = find.byWidgetPredicate(
         (w) =>
             w is TextField && w.decoration?.labelText == 'Available quantity',
       );
       await Scrollable.ensureVisible(tester.element(stock), alignment: 0.4);
       await tester.pumpAndSettle();
-      await tester.enterText(stock, '4');
+      expect(tester.widget<TextField>(stock).controller!.text, '4');
       await tester.pumpAndSettle();
       final priceConfirm = find.text('Confirm price & quantity');
       await tester.scrollUntilVisible(
@@ -171,6 +189,233 @@ void main() {
       );
       expect(restored.approved, isTrue);
       expect(restored.artisanDescription, 'My handmade pot');
+    },
+  );
+
+  testWidgets('taxonomy dropdown only submits group-compatible product types', (
+    tester,
+  ) async {
+    final draft = ListingDraft()..connectedSessionId = 'test-taxonomy';
+    var patched = false;
+    final api = ListingSessionApi(
+      'http://localhost:8000',
+      client: MockClient((request) async {
+        if (request.method == 'PATCH') {
+          final answers = (jsonDecode(request.body) as Map)['answers'] as Map;
+          expect(answers['domain_code'], 'ONDC:RET17');
+          expect(answers['category'], 'Wooden toys');
+          patched = true;
+        }
+        return http.Response(
+          jsonEncode({
+            'session_id': 'test-taxonomy',
+            'revision': patched ? 1 : 0,
+            'status': 'NEEDS_INPUT',
+            'draft': {
+              'product_name': 'Wooden toy',
+              'description_en': 'A carved toy',
+              'domain_code': patched ? 'ONDC:RET17' : 'ONDC:RET16',
+              'category': patched ? 'Wooden toys' : 'Decorative objects',
+            },
+            'domain_options': [
+              {'label': 'Home and kitchen', 'value': 'ONDC:RET16'},
+              {'label': 'Toys and games', 'value': 'ONDC:RET17'},
+            ],
+            'category_options': {
+              'ONDC:RET16': [
+                {'label': 'Decorative objects', 'value': 'Decorative objects'},
+              ],
+              'ONDC:RET17': [
+                {'label': 'Wooden toys', 'value': 'Wooden toys'},
+                {'label': 'Other', 'value': 'Other'},
+              ],
+            },
+            'question': {'field': 'category'},
+            'review_fields': ['category', 'domain_code', 'final_price_inr'],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConnectedListingScreen(
+          api: api,
+          draft: draft,
+          store: ListingStore(),
+          copy: const QuickCopy('en'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final group = find.byType(DropdownButtonFormField<String>).first;
+    await tester.ensureVisible(group);
+    await tester.tap(group);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Toys and games').last);
+    await tester.pumpAndSettle();
+    final confirm = find.widgetWithText(FilledButton, 'Confirm these details');
+    await tester.scrollUntilVisible(
+      confirm,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    final category = find.byType(DropdownButtonFormField<String>).last;
+    await tester.ensureVisible(category);
+    await tester.tap(category);
+    await tester.pumpAndSettle();
+    expect(find.text('Wooden toys'), findsWidgets);
+    expect(
+      find.widgetWithText(DropdownMenuItem<String>, 'Decorative objects'),
+      findsNothing,
+    );
+    await tester.tap(find.text('Wooden toys').last);
+    await tester.pumpAndSettle();
+    expect(patched, isFalse);
+    await tester.ensureVisible(confirm);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(patched, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'My products opens saved details, never resumes an approved AI listing',
+    (tester) async {
+      const photo =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+      final store = ListingStore();
+      final approved = ListingDraft()
+        ..connectedSessionId = 'old-server-session'
+        ..name = 'Approved clay pot'
+        ..artisanDescription = 'Raw spoken seller words'
+        ..voicePath = '/local/recording.wav'
+        ..photos.add(const ListingPhoto(id: 'photo', thumbnail: photo))
+        ..approvedStudioThumbnail = photo
+        ..price = '150'
+        ..stock = '4'
+        ..approvedRevision = 0
+        ..connectedReceipt = {
+          'product_name': 'Approved clay pot',
+          'description_en': 'Decorative pot with a rounded shape.',
+          'category': 'Pottery',
+          'domain_code': 'ONDC:RET16',
+          'final_price_inr': 150,
+          'stock_count': 4,
+          'materials': ['Clay'],
+          'weight_or_quantity': {'raw_text': '500 g'},
+          'external_marketplace_status': 'NOT_SUBMITTED',
+        };
+      await store.save(approved);
+      await store.save(
+        ListingDraft()
+          ..name = 'Unfinished draft'
+          ..connectedSessionId = 'draft-session',
+      );
+      final language = LanguageController(autoLoad: false);
+      addTearDown(language.dispose);
+      await language.setLanguagePreferences(
+        mode: LanguageDisplayMode.single,
+        primaryCode: 'en',
+      );
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: language,
+          child: MaterialApp(home: QuickListingHome(store: store)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is NavigationDestination && widget.label == 'Products',
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Approved clay pot'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ApprovedProductScreen), findsOneWidget);
+      expect(find.text('Product details'), findsOneWidget);
+      expect(find.text('Approved product photo'), findsOneWidget);
+      expect(find.text('Resume your AI listing'), findsNothing);
+      expect(find.text('Raw spoken seller words'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('Decorative pot with a rounded shape.'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('₹150'), findsOneWidget);
+      expect(find.text('Decorative pot with a rounded shape.'), findsOneWidget);
+      expect(find.text('Home and kitchen'), findsOneWidget);
+      expect(find.text('Pottery'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('500 g'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('500 g'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Unfinished draft'));
+      await tester.pumpAndSettle();
+      expect(find.text('Resume your AI listing'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'older approved receipt is viewable offline without prepared-image cache',
+    (tester) async {
+      final old = ListingDraft()
+        ..name = 'Older approved item'
+        ..connectedSessionId = 'expired-server-session'
+        ..price = '99'
+        ..stock = '2'
+        ..photos.add(
+          const ListingPhoto(
+            id: 'old-photo',
+            thumbnail: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+          ),
+        )
+        ..approvedRevision = 0
+        ..connectedReceipt = {
+          'product_name': 'Older approved item',
+          'description_en': 'Previously saved description.',
+          'final_price_inr': 99,
+          'stock_count': 2,
+          'external_marketplace_status': 'NOT_SUBMITTED',
+        };
+      final store = ListingStore();
+      await store.save(old);
+      final language = LanguageController(autoLoad: false);
+      addTearDown(language.dispose);
+      await language.setLanguagePreferences(
+        mode: LanguageDisplayMode.single,
+        primaryCode: 'en',
+      );
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: language,
+          child: MaterialApp(home: QuickListingHome(store: store)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Older approved item'));
+      await tester.tap(find.text('Older approved item'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ApprovedProductScreen), findsOneWidget);
+      expect(find.text('₹99'), findsOneWidget);
+      expect(find.text('Previously saved description.'), findsOneWidget);
+      expect(find.text('Resume your AI listing'), findsNothing);
+      expect(
+        find.text(
+          'Prepared photo not saved on this device. Original photos are shown.',
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
     },
   );
 

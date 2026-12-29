@@ -17,6 +17,8 @@ class ListingDraft {
   // A connected session has a separate immutable input revision on the server.
   String? connectedSessionId;
   Map<String, dynamic>? connectedReceipt;
+  // A bounded copy of the prepared image actually checked before approval.
+  String? approvedStudioThumbnail;
   String name = '';
   String material = '';
   // Candidate values are provided only by a future service or an explicitly labelled demo.
@@ -62,6 +64,7 @@ class ListingDraft {
     revision++;
     approvedRevision = null;
     connectedReceipt = null;
+    approvedStudioThumbnail = null;
   }
 
   /// Return only factual, actionable blockers; optional fields never prevent saving.
@@ -105,6 +108,7 @@ class ListingDraft {
     'storyStepCompleted': storyStepCompleted,
     'connectedSessionId': connectedSessionId,
     'connectedReceipt': connectedReceipt,
+    'approvedStudioThumbnail': approvedStudioThumbnail,
     'name': name,
     'material': material,
     'size': size,
@@ -136,6 +140,7 @@ class ListingDraft {
         json['connectedReceipt'] as Map,
       );
     }
+    draft.approvedStudioThumbnail = json['approvedStudioThumbnail'] as String?;
     draft.name = json['name'] as String? ?? '';
     draft.material = json['material'] as String? ?? '';
     draft.materialCandidates.addAll(
