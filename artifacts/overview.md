@@ -20,3 +20,17 @@
 - **Offline & GPU Resilience**: Catalog creation, draft saving, and ONDC publishing work even when the optional Kaggle GPU server (`KAGGLE_URL`) is offline; missing studio cutouts sync automatically in the background once the GPU server is reconnected.
 - **Raw vs. Processed Image Isolation**: Original smartphone captures are stored in `raw-craft-images` for in-app reference and never exposed on ONDC `on_search`; only AI-processed studio photos in `processed-craft-images` are published to buyer apps.
 - **Distress-Selling Protection**: Statutory minimum-wage Floor, Fair, and Premium pricing tiers ensure artisans never accidentally list below cost.
+
+## Quick listing frontend preview (feature branch)
+
+The default seller home now offers a three-stage local flow: capture photos and
+optional voice, review seller-entered fields and price/quantity, then explicitly
+confirm an exact revision. The new preview keeps drafts separate from the legacy
+catalogue. It does not invoke AI services, publish to ONDC, calculate fees or
+fabricate missing attributes. Orders and earnings identify the missing integration.
+The existing catalogue and guided flow are still reachable via Help → Open
+existing catalogue (legacy). The preview has English, Hindi and Marathi labels;
+other languages use an explicit English fallback. Native media stays in app
+storage; browser drafts retain bounded review thumbnails only, not original
+images or voice across sessions. Devices with a shared profile do not have
+authenticated tenant isolation. Backend integration and field evidence are future work.

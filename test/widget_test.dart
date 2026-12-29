@@ -59,7 +59,7 @@ void main() {
 
     // Verify BazaarSetu branding and Karigar Hub header are rendered (no Voice test toggle)
     expect(find.text('BazaarSetu'), findsOneWidget);
-    expect(find.text('Karigar Hub • कारीगर केंद्र'), findsOneWidget);
+    expect(find.text('Karigar Hub'), findsOneWidget);
     expect(find.text('Voice Mode (Test)'), findsNothing);
     expect(find.text('Bhashini'), findsNothing);
     expect(find.text('Whisper'), findsNothing);

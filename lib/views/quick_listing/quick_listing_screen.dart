@@ -1,0 +1,436 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../../services/audio_service.dart';
+import 'listing_draft.dart';
+import 'listing_store.dart';
+import 'quick_listing_copy.dart';
+
+const cream = Color(0xFFF8F4E9);
+const ink = Color(0xFF182B2C);
+const teal = Color(0xFF175B53);
+const clay = Color(0xFFA3442E);
+
+/// Three stages: capture, review and explicit local approval.
+/// The preview never calls an AI model, server, or marketplace.
+class QuickListingScreen extends StatefulWidget {
+  const QuickListingScreen({super.key, required this.draft, required this.store, required this.copy});
+  final ListingDraft draft;
+  final ListingStore store;
+  final QuickCopy copy;
+  @override
+  State<QuickListingScreen> createState() => _QuickListingScreenState();
+}
+
+class _QuickListingScreenState extends State<QuickListingScreen> {
+  late final ListingDraft draft = widget.draft;
+  QuickCopy get copy => widget.copy;
+  String t(String en, String hi, String mr) => copy.t(en, hi, mr);
+  final _audio = AudioService();
+  final _picker = ImagePicker();
+  late final TextEditingController _name = TextEditingController(text: draft.name);
+  late final TextEditingController _material = TextEditingController(text: draft.material);
+  late final TextEditingController _size = TextEditingController(text: draft.size);
+  late final TextEditingController _price = TextEditingController(text: draft.price);
+  late final TextEditingController _cost = TextEditingController(text: draft.cost);
+  late final TextEditingController _stock = TextEditingController(text: draft.stock);
+  int _step = 0;
+  int? _reviewedRevision;
+  bool _busy = false;
+  bool _recording = false;
+  bool _playing = false;
+  bool _saved = false;
+  String? _error;
+  Timer? _recordingLimit;
+
+  @override
+  void initState() {
+    super.initState();
+    if (draft.approved) {
+      _step = 2;
+      _reviewedRevision = draft.revision;
+      _saved = true;
+    } else if (draft.photos.isNotEmpty || draft.demo) {
+      _step = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _recordingLimit?.cancel();
+    unawaited(_audio.dispose());
+    for (final controller in [_name, _material, _size, _price, _cost, _stock]) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Save each field edit to a stable draft ID; report rather than hide storage failure.
+  Future<bool> _persist() async {
+    try {
+      await widget.store.save(draft);
+      return true;
+    } catch (_) {
+      if (mounted) setState(() => _error = t('Could not save on this device. Try again.', 'इस डिवाइस पर सहेज नहीं पाए। फिर कोशिश करें।', 'या डिव्हाइसवर जतन झाले नाही. पुन्हा प्रयत्न करा.'));
+      return false;
+    }
+  }
+
+  void _edit(VoidCallback change) {
+    setState(() {
+      change();
+      draft.changed();
+      _saved = false;
+      _error = null;
+    });
+    unawaited(_persist());
+  }
+
+  Future<void> _pick(ImageSource source) async {
+    if (draft.demo || _busy || _recording || draft.photos.length >= 3) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final file = await _picker.pickImage(source: source);
+      if (file == null) return;
+      final photo = await widget.store.retainPhoto(draft.id, file);
+      if (mounted) _edit(() => draft.photos.add(photo));
+    } catch (_) {
+      if (mounted) setState(() => _error = t('Photo could not be opened. Choose a clear image or try again.', 'फोटो नहीं खुली। स्पष्ट फोटो चुनें या फिर कोशिश करें।', 'फोटो उघडला नाही. स्पष्ट फोटो निवडा किंवा पुन्हा प्रयत्न करा.'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _toggleRecording() async {
+    if (draft.demo || _busy || _playing) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      if (_recording) {
+        _recordingLimit?.cancel();
+        final path = await _audio.stopRecording();
+        if (path != null && path.isNotEmpty) {
+          final retained = await widget.store.retainVoice(draft.id, path);
+          if (mounted) _edit(() => draft.voicePath = retained);
+        }
+        if (mounted) setState(() => _recording = false);
+      } else {
+        await _audio.startRecording();
+        if (mounted) {
+          setState(() => _recording = true);
+          _recordingLimit = Timer(const Duration(minutes: 2), () {
+            if (mounted && _recording) unawaited(_toggleRecording());
+          });
+        }
+      }
+    } catch (_) {
+      if (mounted) setState(() {
+        _recording = false;
+        _error = t('Microphone unavailable. You can continue without voice.', 'माइक उपलब्ध नहीं है। बिना आवाज़ के आगे बढ़ें।', 'माइक उपलब्ध नाही. आवाजाशिवाय पुढे जा.');
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _playVoice() async {
+    if (_playing || draft.voicePath == null || _recording) return;
+    setState(() => _playing = true);
+    try {
+      await _audio.playFile(draft.voicePath!);
+    } catch (_) {
+      if (mounted) setState(() => _error = t('Recording could not be played.', 'रिकॉर्डिंग नहीं चल पाई।', 'रेकॉर्डिंग वाजवता आली नाही.'));
+    } finally {
+      if (mounted) setState(() => _playing = false);
+    }
+  }
+
+  /// Require a real photo unless in the explicitly labelled example.
+  Future<void> _next() async {
+    if (_busy || _recording) return;
+    if (_step == 0 && draft.photos.isEmpty && !draft.demo) {
+      setState(() => _error = _issueText(ListingIssue.photo));
+      return;
+    }
+    if (_step == 1 && draft.issues.isNotEmpty) {
+      setState(() => _error = _issueText(draft.issues.first));
+      return;
+    }
+    setState(() { _busy = true; _error = null; });
+    final stored = await _persist();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (stored) {
+        _step++;
+        if (_step == 2) _reviewedRevision = draft.revision;
+      }
+    });
+  }
+
+  /// Store only the exact confirmed local version. Never invoke legacy publish.
+  Future<void> _approve() async {
+    if (_busy || _saved) return;
+    if (_reviewedRevision == null || !draft.approve(_reviewedRevision!)) {
+      setState(() { _step = 1; _error = t('Details changed. Review them again.', 'जानकारी बदली है। दोबारा जाँचें।', 'माहिती बदलली आहे. पुन्हा तपासा.'); });
+      return;
+    }
+    setState(() => _busy = true);
+    final stored = await _persist();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _saved = stored;
+      if (!stored) draft.approvedRevision = null;
+    });
+  }
+
+  Future<void> _saveAndExit() async {
+    if (_busy || _recording) return;
+    setState(() => _busy = true);
+    final stored = await _persist();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (stored) Navigator.of(context).pop();
+  }
+
+  String _issueText(ListingIssue issue) {
+    switch (issue) {
+      case ListingIssue.photo: return t('Add a photo of this product.', 'इस उत्पाद की फोटो जोड़ें।', 'या उत्पादनाचा फोटो जोडा.');
+      case ListingIssue.materialConflict: return t('Two possible materials. Choose the correct one or save without guessing.', 'दो संभावित सामग्री हैं। सही चुनें या बिना अनुमान के सहेजें।', 'दोन शक्य साहित्य. योग्य निवडा किंवा अंदाज न लावता जतन करा.');
+      case ListingIssue.name: return t('What is this product called?', 'इस उत्पाद का नाम क्या है?', 'या उत्पादनाचे नाव काय आहे?');
+      case ListingIssue.price: return t('Enter a selling price greater than ₹0.', '₹0 से अधिक बिक्री मूल्य भरें।', '₹0 पेक्षा जास्त विक्री किंमत भरा.');
+      case ListingIssue.cost: return t('Enter a valid cost, or leave it blank.', 'सही लागत भरें या खाली छोड़ें।', 'योग्य खर्च भरा किंवा रिकामा ठेवा.');
+      case ListingIssue.belowCost: return t('Price is below the cost you entered. Check both amounts.', 'कीमत आपकी लागत से कम है। दोनों राशियाँ जाँचें।', 'किंमत तुमच्या खर्चापेक्षा कमी आहे. दोन्ही रकमा तपासा.');
+      case ListingIssue.stock: return t('How many items are ready to sell?', 'कितनी वस्तुएँ बिक्री के लिए तैयार हैं?', 'विक्रीसाठी किती वस्तू तयार आहेत?');
+      case ListingIssue.zeroStock: return t('No stock available. Save as a draft until stock is ready.', 'स्टॉक नहीं है। स्टॉक तैयार होने तक ड्राफ्ट सहेजें।', 'साठा उपलब्ध नाही. साठा येईपर्यंत मसुदा जतन करा.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final titles = [t('Capture', 'फोटो', 'फोटो'), t('Review', 'जाँचें', 'तपासा'), t('Confirm', 'पुष्टि', 'पुष्टी')];
+    return PopScope(
+      canPop: !_busy && !_recording,
+      child: Scaffold(
+        backgroundColor: cream,
+        appBar: AppBar(
+          backgroundColor: cream, foregroundColor: ink, elevation: 0,
+          leading: BackButton(onPressed: _busy || _recording ? null : () {
+            if (_step > 0 && !_saved) {
+              setState(() { _step--; _reviewedRevision = null; _error = null; });
+            } else {
+              unawaited(_saveAndExit());
+            }
+          }),
+          title: Text(t('New product', 'नया उत्पाद', 'नवीन उत्पादन')),
+          actions: [TextButton(onPressed: _busy || _recording ? null : _saveAndExit,
+            child: Text(t('Save & exit', 'सहेजें', 'जतन करा')))],
+        ),
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 600),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
+                children: [
+                  Row(children: List.generate(3, (index) => Expanded(
+                    child: Column(children: [
+                      Container(height: 5, margin: const EdgeInsets.symmetric(horizontal: 3),
+                        decoration: BoxDecoration(color: index <= _step ? teal : const Color(0xFFDAD8CC), borderRadius: BorderRadius.circular(5))),
+                      const SizedBox(height: 6),
+                      Text('${index + 1}. ${titles[index]}', textAlign: TextAlign.center,
+                        style: TextStyle(color: ink, fontWeight: index == _step ? FontWeight.bold : FontWeight.normal)),
+                    ]),
+                  ))),
+                  const SizedBox(height: 22),
+                  if (draft.demo) _notice(t('Example only • no real product or marketplace activity', 'सिर्फ उदाहरण • असली उत्पाद नहीं', 'फक्त उदाहरण • खरे उत्पादन नाही'), Icons.science_outlined),
+                  if (_error != null) _notice(_error!, Icons.error_outline, warning: true),
+                  if (_step == 0) ..._capture(),
+                  if (_step == 1) ..._review(),
+                  if (_step == 2) ..._confirm(),
+                ],
+              ),
+            ),
+          ),
+        ),
+        bottomNavigationBar: SafeArea(top: false, child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 600),
+              child: SizedBox(width: double.infinity, height: 56,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(backgroundColor: teal, foregroundColor: Colors.white),
+                  onPressed: _busy || _recording ? null : _saved ? _saveAndExit : _step == 2 ? _approve : _next,
+                  child: _busy ? const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : Text(_saved ? t('Back to home', 'होम पर जाएँ', 'मुख्य पानावर जा')
+                      : _step == 0 ? t('Review details', 'जानकारी जाँचें', 'माहिती तपासा')
+                      : _step == 1 ? t('See final product', 'अंतिम उत्पाद देखें', 'अंतिम उत्पादन पहा')
+                      : t('Approve & save locally', 'पुष्टि करके सहेजें', 'पुष्टी करून जतन करा')),
+                ),
+              ),
+            ),
+          ),
+        )),
+      ),
+    );
+  }
+
+  Widget _heading(String title, String subtitle) => Padding(
+    padding: const EdgeInsets.only(bottom: 18),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(title, style: const TextStyle(fontSize: 28, height: 1.15, fontWeight: FontWeight.w800, color: ink)),
+      const SizedBox(height: 8),
+      Text(subtitle, style: const TextStyle(fontSize: 15, color: ink)),
+    ]),
+  );
+
+  Widget _notice(String value, IconData icon, {bool warning = false}) => Container(
+    margin: const EdgeInsets.only(bottom: 14),
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(color: warning ? const Color(0xFFFFEADD) : const Color(0xFFE5EEE5), borderRadius: BorderRadius.circular(14)),
+    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Icon(icon, color: warning ? clay : teal), const SizedBox(width: 10),
+      Expanded(child: Text(value, style: const TextStyle(color: ink))),
+    ]),
+  );
+
+  Widget _card(List<Widget> children) => Container(
+    padding: const EdgeInsets.all(16), margin: const EdgeInsets.only(bottom: 16),
+    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), border: Border.all(color: const Color(0xFFE4DFD0))),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
+  );
+
+  Widget _photo(ListingPhoto photo, {double height = 150}) => ClipRRect(
+    borderRadius: BorderRadius.circular(12),
+    child: Image.memory(photo.bytes, height: height, fit: BoxFit.contain, errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined)),
+  );
+
+  List<Widget> _capture() => [
+    _heading(t('Show your product', 'अपना उत्पाद दिखाएँ', 'तुमचे उत्पादन दाखवा'),
+      t('One clear photo is enough to start. Tell us more if you want.', 'शुरू करने के लिए एक साफ़ फोटो काफी है। चाहें तो और बताएँ।', 'सुरुवातीला एक स्पष्ट फोटो पुरेसा आहे. हवे असल्यास अधिक सांगा.')),
+    _card([
+      if (draft.photos.isEmpty) Container(
+        height: 160, alignment: Alignment.center, decoration: BoxDecoration(color: cream, borderRadius: BorderRadius.circular(16)),
+        child: const Icon(Icons.add_a_photo_outlined, size: 72, color: teal),
+      ),
+      for (final photo in draft.photos) ...[
+        _photo(photo),
+        if (photo.small) _notice(t('Small image; a clearer photo may help.', 'छोटी फोटो है; स्पष्ट फोटो चुनें।', 'छोटा फोटो आहे; स्पष्ट फोटो निवडा.'), Icons.info_outline, warning: true),
+        Align(alignment: Alignment.centerRight, child: TextButton.icon(
+          onPressed: _busy || _recording ? null : () => _edit(() => draft.photos.remove(photo)),
+          icon: const Icon(Icons.remove_circle_outline), label: Text(t('Remove from draft', 'ड्राफ्ट से हटाएँ', 'मसुद्यातून काढा')))),
+      ],
+      const SizedBox(height: 10),
+      Text(t('${draft.photos.length}/3 photos • originals stay local', '${draft.photos.length}/3 फोटो • डिवाइस पर', '${draft.photos.length}/3 फोटो • डिव्हाइसवर'), style: const TextStyle(color: ink)),
+      const SizedBox(height: 10),
+      OutlinedButton.icon(onPressed: draft.demo || _busy || _recording || draft.photos.length >= 3 ? null : () => _pick(ImageSource.camera),
+        icon: const Icon(Icons.camera_alt_outlined), label: Text(t('Take photo', 'फोटो लें', 'फोटो घ्या')), style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48))),
+      OutlinedButton.icon(onPressed: draft.demo || _busy || _recording || draft.photos.length >= 3 ? null : () => _pick(ImageSource.gallery),
+        icon: const Icon(Icons.photo_library_outlined), label: Text(t('Choose from gallery', 'गैलरी से चुनें', 'गॅलरीमधून निवडा')), style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48))),
+      if (kIsWeb) Text(t('Browser saves review thumbnails only, not full original images.', 'ब्राउज़र केवल छोटी समीक्षा फोटो सहेजता है।', 'ब्राउझर फक्त लहान समीक्षा फोटो जतन करतो.')),
+    ]),
+    _card([
+      Text(t('Tell us about it (optional)', 'इसके बारे में बताएँ (वैकल्पिक)', 'याबद्दल सांगा (ऐच्छिक)'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ink)),
+      const SizedBox(height: 8),
+      Text(t('Record in your language. AI transcription is not connected in this preview.', 'अपनी भाषा में रिकॉर्ड करें। इस संस्करण में AI लेखन नहीं जुड़ा है।', 'तुमच्या भाषेत रेकॉर्ड करा. या आवृत्तीत AI लिप्यंतरण जोडलेले नाही.')),
+      const SizedBox(height: 10),
+      OutlinedButton.icon(onPressed: draft.demo || _busy || _playing ? null : _toggleRecording,
+        icon: Icon(_recording ? Icons.stop_circle_outlined : Icons.mic_none),
+        label: Text(_recording ? t('Stop recording', 'रिकॉर्डिंग रोकें', 'रेकॉर्डिंग थांबवा') : t('Record voice', 'आवाज़ रिकॉर्ड करें', 'आवाज रेकॉर्ड करा')),
+        style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48))),
+      if (draft.voicePath != null && !_recording) ...[
+        OutlinedButton.icon(onPressed: _playing ? null : _playVoice, icon: const Icon(Icons.play_arrow),
+          label: Text(t('Listen to my recording', 'अपनी रिकॉर्डिंग सुनें', 'माझे रेकॉर्डिंग ऐका'))),
+        TextButton(onPressed: _playing ? null : () => _edit(() => draft.voicePath = null), child: Text(t('Remove from draft', 'ड्राफ्ट से हटाएँ', 'मसुद्यातून काढा'))),
+      ],
+      if (kIsWeb) Text(t('Browser audio is session-only.', 'ब्राउज़र की आवाज़ केवल इस सत्र में है।', 'ब्राउझरचा आवाज फक्त या सत्रात आहे.')),
+    ]),
+  ];
+
+  Widget _field(TextEditingController controller, String label, ValueChanged<String> update, {bool numeric = false, bool decimal = false, String? prefix}) =>
+    Padding(padding: const EdgeInsets.only(bottom: 12), child: TextField(
+      controller: controller,
+      onChanged: (value) => _edit(() => update(value)),
+      keyboardType: numeric ? TextInputType.numberWithOptions(decimal: decimal) : TextInputType.text,
+      decoration: InputDecoration(labelText: label, prefixText: prefix, border: const OutlineInputBorder()),
+    ));
+
+  List<Widget> _review() => [
+    _heading(t('Check the details', 'जानकारी जाँचें', 'माहिती तपासा'),
+      t('Only the information you enter is used. You can edit anything.', 'सिर्फ आपकी दी जानकारी उपयोग होगी। कुछ भी बदल सकते हैं।', 'फक्त तुम्ही दिलेली माहिती वापरली जाते. काहीही बदलू शकता.')),
+    _notice(t('Local preview • AI suggestions and verified fees are not connected.', 'स्थानीय संस्करण • AI सुझाव और शुल्क अभी नहीं जुड़े हैं।', 'स्थानिक आवृत्ती • AI सूचना व शुल्क जोडलेले नाहीत.'), Icons.info_outline),
+    if (draft.issues.isNotEmpty)
+      _notice(_issueText(draft.issues.first), Icons.question_answer_outlined, warning: true),
+    _card([
+      if (draft.photos.isNotEmpty) _photo(draft.photos.first),
+      const SizedBox(height: 10),
+      _field(_name, t('Product name *', 'उत्पाद का नाम *', 'उत्पादनाचे नाव *'), (v) => draft.name = v),
+      if (draft.materialCandidates.isNotEmpty) ...[
+        Text(t('Material needs your confirmation', 'सामग्री की पुष्टि करें', 'साहित्याची पुष्टी करा')),
+        if (draft.demo) Text(t('Fictional image and voice evidence disagree.', 'काल्पनिक फोटो और आवाज़ में अंतर है।', 'काल्पनिक फोटो व आवाजात फरक आहे.')),
+        Wrap(spacing: 8, children: draft.materialCandidates.map((value) =>
+          OutlinedButton(onPressed: () {
+            _material.text = value;
+            _edit(() {
+              draft.material = value;
+              draft.materialCandidates.clear();
+            });
+          }, child: Text(value), style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)))).toList()),
+        TextButton(onPressed: _saveAndExit, child: Text(t('Not sure • save draft', 'पता नहीं • ड्राफ्ट सहेजें', 'माहित नाही • मसुदा जतन करा'))),
+      ],
+      _field(_material, t('Material (optional)', 'सामग्री (वैकल्पिक)', 'साहित्य (ऐच्छिक)'), (v) {
+        draft.material = v;
+        if (v.trim().isNotEmpty) draft.materialCandidates.clear();
+      }),
+      _field(_size, t('Size or variant (optional)', 'आकार (वैकल्पिक)', 'आकार (ऐच्छिक)'), (v) => draft.size = v),
+    ]),
+    _card([
+      Text(t('Price and quantity', 'कीमत और मात्रा', 'किंमत आणि संख्या'), style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: ink)),
+      const SizedBox(height: 12),
+      _field(_cost, t('Cost per item (optional)', 'प्रति वस्तु लागत (वैकल्पिक)', 'प्रति वस्तू खर्च (ऐच्छिक)'), (v) => draft.cost = v, numeric: true, decimal: true, prefix: '₹ '),
+      _field(_price, t('Selling price per item *', 'प्रति वस्तु बिक्री मूल्य *', 'प्रति वस्तू विक्री किंमत *'), (v) => draft.price = v, numeric: true, decimal: true, prefix: '₹ '),
+      _field(_stock, t('Available quantity *', 'उपलब्ध मात्रा *', 'उपलब्ध संख्या *'), (v) => draft.stock = v, numeric: true),
+      Wrap(spacing: 8, runSpacing: 6, children: [1, 2, 5, 10, 25, 50].map((count) =>
+        OutlinedButton(onPressed: () {
+          _stock.text = '$count';
+          _edit(() => draft.stock = '$count');
+        }, child: Text('$count'), style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)))
+      ).toList()),
+      const SizedBox(height: 8),
+      Text(t('Market fees not available. Price is not an estimated payout.', 'बाज़ार शुल्क उपलब्ध नहीं हैं। यह अनुमानित भुगतान नहीं है।', 'बाजार शुल्क उपलब्ध नाही. ही अंदाजित मिळकत नाही.')),
+    ]),
+  ];
+
+  List<Widget> _confirm() => [
+    _heading(_saved ? (draft.demo ? t('Sample complete', 'उदाहरण पूरा', 'नमुना पूर्ण') : t('Saved on this device', 'डिवाइस पर सहेजा गया', 'डिव्हाइसवर जतन झाले')) : t('One last check', 'अंतिम जाँच', 'शेवटची तपासणी'),
+      _saved ? t('Not submitted to any marketplace.', 'किसी बाज़ार में भेजा नहीं गया।', 'कोणत्याही बाजारात पाठवलेले नाही.')
+        : t('Confirm the exact details below. Nothing will go live.', 'नीचे की जानकारी पुष्टि करें। कुछ भी लाइव नहीं होगा।', 'खालील माहितीची पुष्टी करा. काहीही लाइव्ह होणार नाही.')),
+    _card([
+      if (draft.photos.isNotEmpty) _photo(draft.photos.first, height: 190),
+      Text(draft.name, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold, color: ink)),
+      if (draft.material.isNotEmpty) Text(draft.material),
+      if (draft.size.isNotEmpty) Text(draft.size),
+      const SizedBox(height: 16),
+      Text('₹${draft.price}  ·  ${draft.stock} ${t('items', 'वस्तुएँ', 'वस्तू')}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: teal)),
+      if (draft.cost.isNotEmpty) Text('${t('Entered cost', 'दर्ज लागत', 'नोंदवलेला खर्च')}: ₹${draft.cost}'),
+      const SizedBox(height: 10),
+      Text(t('Seller-entered details • marketplace status: not submitted', 'विक्रेता की जानकारी • बाज़ार में नहीं भेजा', 'विक्रेत्याची माहिती • बाजारात पाठवले नाही')),
+    ]),
+    if (_saved) _notice(draft.demo ? t('Example completed. No real draft was saved.', 'उदाहरण पूरा। असली ड्राफ्ट सहेजा नहीं गया।', 'नमुना पूर्ण. खरा मसुदा जतन केला नाही.') : t('Local approval recorded. You are in control.', 'स्थानीय पुष्टि दर्ज है। नियंत्रण आपके हाथ में है।', 'स्थानिक पुष्टी नोंदवली. नियंत्रण तुमच्या हातात आहे.'), Icons.check_circle_outline),
+    OutlinedButton.icon(
+      onPressed: _busy ? null : () {
+        if (_saved) _edit(() {});
+        setState(() { _step = 1; _reviewedRevision = null; });
+      }, icon: const Icon(Icons.edit_outlined), label: Text(t('Edit details', 'जानकारी बदलें', 'माहिती बदला')),
+      style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48))),
+    OutlinedButton.icon(
+      onPressed: () => _audio.speakText('${draft.name}. ${t('Price', 'कीमत', 'किंमत')} ${draft.price}. ${t('Quantity', 'मात्रा', 'संख्या')} ${draft.stock}.', locale: copy.locale),
+      icon: const Icon(Icons.volume_up_outlined), label: Text(t('Listen to summary', 'सारांश सुनें', 'सारांश ऐका')),
+      style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48))),
+  ];
+}

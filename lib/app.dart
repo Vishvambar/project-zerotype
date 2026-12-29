@@ -5,6 +5,7 @@ import 'config/routes.dart';
 import 'config/theme.dart';
 import 'controllers/language_controller.dart';
 import 'views/screens/explore_screen.dart';
+import 'views/quick_listing/quick_listing_home.dart';
 import 'views/screens/capture_screen.dart';
 import 'views/screens/catalog_screen.dart';
 import 'views/screens/language_selection_screen.dart';
@@ -29,7 +30,8 @@ class BazaarSetuApp extends StatelessWidget {
       routes: {
         AppRoutes.languageSelection: (_) =>
             const LanguageSelectionScreen(isInitialSetup: true),
-        AppRoutes.explore: (_) => const ExploreScreen(),
+        AppRoutes.explore: (_) => const QuickListingHome(),
+        AppRoutes.legacyExplore: (_) => const ExploreScreen(),
         AppRoutes.capture: (_) => const CaptureScreen(),
         AppRoutes.voice: (_) => const VoiceScreen(),
         AppRoutes.processing: (_) => const ProcessingScreen(),

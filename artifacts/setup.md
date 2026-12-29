@@ -85,3 +85,18 @@ PYTHONPATH=. pytest eval/test_product_master_security.py eval/test_system2_engin
 - **CI (`.github/workflows/ci.yml`)**: Runs `flutter analyze`, `flutter test`, `beckn_backend` compile + `pytest`, and `ai_backend` compile + offline `pytest` on every PR and push to `main`.
 - **Render Deploy Hook (`.github/workflows/backend-deploy.yml`)**: Automatically triggers Render redeployment when `beckn_backend/**` changes on `main`.
 - **Android APK Releases (`.github/workflows/release-apk.yml`)**: Triggered by `v*` tags or workflow dispatch; injects `APP_ENV` secret into `.env` and builds a versioned ARM64 APK. See [`release-and-versioning-guide.md`](file:///home/ammar/Programs/project-zerotype/artifacts/release-and-versioning-guide.md).
+
+### Quick listing frontend preview
+
+The feature branch starts on the new local-first home after language selection.
+Run the existing Flutter setup, then use Start listing or Try a sample first.
+The sample is explicitly fictional and cannot enter the user's draft list.
+No new API credentials are required. To test the new feature in isolation:
+```bash
+flutter test test/models/quick_listing_draft_test.dart test/services/quick_listing_store_test.dart test/widgets/quick_listing_flow_test.dart
+```
+Test real camera/gallery, microphone permissions, local draft restart and
+language selection on an Android device. Orders, earnings and marketplace
+publishing are not connected in the V2 preview. Removing media from a draft
+detaches it; raw media can still remain in app-private storage. The old flow
+is accessible under Help for existing capabilities.

@@ -3,6 +3,7 @@ class AppRoutes {
 
   static const String languageSelection = '/language-selection';
   static const String explore = '/';
+  static const String legacyExplore = '/legacy-explore';
   static const String capture = '/capture';
   static const String voice = '/voice';
   static const String processing = '/processing';

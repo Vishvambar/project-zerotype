@@ -77,3 +77,13 @@ BHASHINI_USER_ID=your_bhashini_user_id
 BHASHINI_PIPELINE_ID=64392f96daac500b55c543cd
 BHASHINI_API_URL=https://dhruva-api.bhashini.gov.in
 ```
+
+## Quick listing preview (feature branch)
+
+`QuickListingHome` → `QuickListingScreen` (Capture / Review / Confirm)
+uses `ListingDraft` and `ListingStore` for a local, versioned draft state.
+The review screen renders missing/invalid facts, optional voice and explicit
+seller corrections. A clearly labelled in-memory sample can demonstrate
+a disputed material without calling a model; real drafts never receive
+fabricated values. An approved revision is not a published catalogue entry.
+This preview does not change the existing backend contracts or inference paths.
