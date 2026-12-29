@@ -4,10 +4,81 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:project_zerotype/services/listing_endpoint.dart';
 import 'package:project_zerotype/views/quick_listing/listing_draft.dart';
 import 'package:project_zerotype/views/quick_listing/listing_session_api.dart';
 
 void main() {
+  test('endpoint accepts HTTPS origin, blank and local emulator only', () {
+    expect(
+      normalizeListingEndpoint(' https://test.example/ '),
+      'https://test.example',
+    );
+    expect(normalizeListingEndpoint(''), '');
+    expect(
+      normalizeListingEndpoint('http://10.0.2.2:8000'),
+      'http://10.0.2.2:8000',
+    );
+    for (final bad in [
+      'not a url',
+      'http://remote.example',
+      'https://user:password@test.example',
+      'https://test.example?key=secret',
+      'https://test.example/api/v2',
+      'https://test.example/#secret',
+      'https://test.example:xyz',
+    ]) {
+      expect(() => normalizeListingEndpoint(bad), throwsFormatException);
+    }
+  });
+
+  test(
+    'authenticated preview uses exact private URL and rejects redirects',
+    () async {
+      var count = 0;
+      final api = ListingSessionApi(
+        'https://test.example',
+        apiKey: 'test-key',
+        client: MockClient((request) async {
+          count++;
+          expect(request.followRedirects, isFalse);
+          expect(request.headers['x-api-key'], 'test-key');
+          expect(request.url.host, 'test.example');
+          expect(
+            request.url.path,
+            '/storage/products/session-test-session/marketplace/hero.webp',
+          );
+          return http.Response.bytes([1, 2, 3], 200);
+        }),
+      );
+      addTearDown(api.close);
+      const path =
+          '/storage/products/session-test-session/marketplace/hero.webp';
+      expect(await api.getStudioPreview('test-session', path), [1, 2, 3]);
+      await expectLater(
+        api.getStudioPreview('test-session', 'https://other.example/hero.webp'),
+        throwsFormatException,
+      );
+      expect(count, 1);
+      final redirected = ListingSessionApi(
+        'https://test.example',
+        client: MockClient((request) async {
+          expect(request.followRedirects, isFalse);
+          return http.Response(
+            '',
+            302,
+            headers: {'location': 'https://other.example'},
+          );
+        }),
+      );
+      addTearDown(redirected.close);
+      await expectLater(
+        redirected.getStudioPreview('test-session', path),
+        throwsFormatException,
+      );
+    },
+  );
+
   test(
     'reconnect uploads original bytes once and keeps the same session ID',
     () async {

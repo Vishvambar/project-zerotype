@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/constants.dart';
 import '../services/bhashini_service.dart';
+import '../services/listing_endpoint.dart';
 
 enum LanguageDisplayMode { single, bilingual }
 
@@ -27,6 +28,20 @@ class LanguageOption {
 }
 
 class LanguageController extends ChangeNotifier {
+  static const String _endpointKey = 'bazaarsetu_listing_endpoint';
+  String _listingEndpoint = defaultListingEndpoint;
+  String get listingEndpoint => _listingEndpoint;
+
+  Future<void> setListingEndpoint(String value) async {
+    final endpoint = normalizeListingEndpoint(value);
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setString(_endpointKey, endpoint)) {
+      throw StateError('Could not save server URL');
+    }
+    _listingEndpoint = endpoint;
+    notifyListeners();
+  }
+
   static const String _prefKey = 'bazaarsetu_user_language';
   static const String _prefSetupKey = 'bazaarsetu_language_setup_done';
   static const String _prefModeKey = 'bazaarsetu_language_mode';
@@ -252,7 +267,8 @@ class LanguageController extends ChangeNotifier {
 
   LanguageOption get primaryLanguage => languageByCode(_primaryLanguageCode);
 
-  LanguageOption? get secondaryLanguage => isBilingual &&
+  LanguageOption? get secondaryLanguage =>
+      isBilingual &&
           _secondaryLanguageCode != null &&
           _secondaryLanguageCode!.isNotEmpty
       ? languageByCode(_secondaryLanguageCode!)
@@ -288,6 +304,13 @@ class LanguageController extends ChangeNotifier {
   Future<void> loadLanguagePreference() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final savedEndpoint =
+          prefs.getString(_endpointKey) ?? defaultListingEndpoint;
+      try {
+        _listingEndpoint = normalizeListingEndpoint(savedEndpoint);
+      } on FormatException {
+        _listingEndpoint = '';
+      }
       final savedLegacy = prefs.getString(_prefKey);
       final savedMode = prefs.getString(_prefModeKey);
       final savedPrimary = prefs.getString(_prefPrimaryKey);
@@ -299,8 +322,7 @@ class LanguageController extends ChangeNotifier {
             : LanguageDisplayMode.bilingual;
         _primaryLanguageCode = savedPrimary ?? savedLegacy ?? 'en';
         _secondaryLanguageCode = _displayMode == LanguageDisplayMode.bilingual
-            ? (savedSecondary ??
-                  (_primaryLanguageCode == 'hi' ? 'en' : 'hi'))
+            ? (savedSecondary ?? (_primaryLanguageCode == 'hi' ? 'en' : 'hi'))
             : null;
         _currentLanguageCode = _computeLegacyCurrentCode();
       } else {
@@ -397,7 +419,10 @@ class LanguageController extends ChangeNotifier {
     );
   }
 
-  String? getCachedTranslation(String sourceText, {required String targetLang}) {
+  String? getCachedTranslation(
+    String sourceText, {
+    required String targetLang,
+  }) {
     final trimmed = sourceText.trim();
     if (trimmed.isEmpty) return null;
     return _translationCache['$targetLang::$trimmed'];

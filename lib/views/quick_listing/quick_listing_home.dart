@@ -50,8 +50,12 @@ class _QuickListingHomeState extends State<QuickListingHome> {
   Future<void> _open(ListingDraft draft) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            QuickListingScreen(draft: draft, store: _store, copy: _copy),
+        builder: (_) => QuickListingScreen(
+          draft: draft,
+          store: _store,
+          copy: _copy,
+          endpoint: context.read<LanguageController>().listingEndpoint,
+        ),
       ),
     );
     _reload();

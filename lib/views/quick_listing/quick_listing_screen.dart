@@ -27,12 +27,14 @@ class QuickListingScreen extends StatefulWidget {
     required this.copy,
     this.audio,
     this.connectedApi,
+    this.endpoint = listingApiEndpoint,
   });
   final ListingDraft draft;
   final ListingStore store;
   final QuickCopy copy;
   final AudioService? audio;
   final ListingSessionApi? connectedApi;
+  final String endpoint;
   @override
   State<QuickListingScreen> createState() => _QuickListingScreenState();
 }
@@ -76,7 +78,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
   bool get _canConnect =>
       !kIsWeb &&
       !draft.demo &&
-      (widget.connectedApi != null || listingApiEndpoint.isNotEmpty);
+      (widget.connectedApi != null || widget.endpoint.isNotEmpty);
 
   @override
   void initState() {
@@ -303,6 +305,11 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
                 ),
               ),
               const SizedBox(height: 10),
+              Text(
+                widget.endpoint,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 10),
               TextField(
                 controller: controller,
                 obscureText: true,
@@ -337,7 +344,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       );
       if (key == null || !mounted) return;
       try {
-        api = ListingSessionApi(listingApiEndpoint, apiKey: key);
+        api = ListingSessionApi(widget.endpoint, apiKey: key.trim());
       } catch (_) {
         setState(() => _error = 'Invalid private server configuration.');
         return;

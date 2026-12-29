@@ -22,9 +22,9 @@ jobs:
       - name: Install Flutter dependencies
         run: flutter pub get
       - name: Check formatter
-        run: dart format --output=none --set-exit-if-changed lib/views/quick_listing test/models/quick_listing_draft_test.dart test/services/quick_listing_store_test.dart test/widgets/quick_listing_flow_test.dart test/services/listing_session_api_test.dart test/widgets/connected_listing_flow_test.dart
+        run: dart format --output=none --set-exit-if-changed lib/views/quick_listing lib/services/listing_endpoint.dart lib/views/screens/language_selection_screen.dart test/models/quick_listing_draft_test.dart test/services/quick_listing_store_test.dart test/widgets/quick_listing_flow_test.dart test/services/listing_session_api_test.dart test/widgets/connected_listing_flow_test.dart
       - name: Analyze frontend changes
-        run: flutter analyze lib/views/quick_listing lib/app.dart lib/config/routes.dart test/models/quick_listing_draft_test.dart test/services/quick_listing_store_test.dart test/widgets/quick_listing_flow_test.dart test/services/listing_session_api_test.dart test/widgets/connected_listing_flow_test.dart
+        run: flutter analyze lib/views/quick_listing lib/services/listing_endpoint.dart lib/views/screens/language_selection_screen.dart lib/app.dart lib/config/routes.dart test/models/quick_listing_draft_test.dart test/services/quick_listing_store_test.dart test/widgets/quick_listing_flow_test.dart test/services/listing_session_api_test.dart test/widgets/connected_listing_flow_test.dart
       - name: Run preview unit and widget tests
         run: flutter test test/models/quick_listing_draft_test.dart test/services/quick_listing_store_test.dart test/widgets/quick_listing_flow_test.dart test/services/listing_session_api_test.dart test/widgets/connected_listing_flow_test.dart
       - name: Run all existing Flutter regression tests

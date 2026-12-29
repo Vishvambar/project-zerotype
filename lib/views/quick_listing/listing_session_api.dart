@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../../services/listing_endpoint.dart';
 import 'listing_draft.dart';
 
-const listingApiEndpoint = String.fromEnvironment('BAAZARSETU_LISTING_API');
+const listingApiEndpoint = defaultListingEndpoint;
 
 class ListingSessionException implements Exception {
   const ListingSessionException(this.status, this.message);
@@ -17,7 +19,7 @@ class ListingSessionException implements Exception {
 /// Explicit private development connection. Credentials live only in memory.
 class ListingSessionApi {
   ListingSessionApi(String endpoint, {this.apiKey = '', http.Client? client})
-    : base = Uri.parse(endpoint),
+    : base = Uri.parse(normalizeListingEndpoint(endpoint)),
       _client = client ?? http.Client() {
     if (!const ['http', 'https'].contains(base.scheme) ||
         base.host.isEmpty ||
@@ -94,12 +96,36 @@ class ListingSessionApi {
     return raw;
   }
 
+  // Do not follow redirects: the key and original media must stay on
+  // the exact server the seller explicitly selected.
+  Future<http.Response> _send(
+    http.BaseRequest request, {
+    int timeout = 20,
+  }) async {
+    request.followRedirects = false;
+    final stream = await _client
+        .send(request)
+        .timeout(Duration(seconds: timeout));
+    return http.Response.fromStream(stream)
+        .timeout(const Duration(seconds: 30));
+  }
+
   Future<Map<String, dynamic>> get(String id) async => _decode(
-    await _client
-        .get(_uri('/$id'), headers: _headers)
-        .timeout(const Duration(seconds: 20)),
+    await _send(http.Request('GET', _uri('/$id'))..headers.addAll(_headers)),
     id,
   );
+
+  Future<Uint8List> getStudioPreview(String id, String path) async {
+    final uri = studioPreviewUri(id, path);
+    if (uri == null) throw const FormatException('Invalid studio preview.');
+    final result = await _send(
+      http.Request('GET', uri)..headers.addAll(_headers),
+    );
+    if (result.statusCode != 200 || result.bodyBytes.isEmpty) {
+      throw const FormatException('Studio preview not available.');
+    }
+    return result.bodyBytes;
+  }
 
   /// Resume an existing intake first. On 404 retry exactly the same UUID and
   /// original native file bytes; never replace originals with thumbnails.
@@ -136,14 +162,7 @@ class ListingSessionApi {
         await http.MultipartFile.fromPath('voice', draft.voicePath!),
       );
     }
-    final streamed = await _client
-        .send(request)
-        .timeout(const Duration(seconds: 90));
-    return _decode(
-      await http.Response.fromStream(streamed)
-          .timeout(const Duration(seconds: 30)),
-      id,
-    );
+    return _decode(await _send(request, timeout: 90), id);
   }
 
   Future<Map<String, dynamic>> answer(
@@ -180,13 +199,10 @@ class ListingSessionApi {
     bool patch = false,
   }) async {
     final url = _uri('/$id/$route');
-    final headers = {..._headers, 'Content-Type': 'application/json'};
-    final result =
-        await (patch
-                ? _client.patch(url, headers: headers, body: jsonEncode(body))
-                : _client.post(url, headers: headers, body: jsonEncode(body)))
-            .timeout(const Duration(seconds: 20));
-    return _decode(result, id);
+    final request = http.Request(patch ? 'PATCH' : 'POST', url)
+      ..headers.addAll({..._headers, 'Content-Type': 'application/json'})
+      ..body = jsonEncode(body);
+    return _decode(await _send(request), id);
   }
 
   void close() => _client.close();

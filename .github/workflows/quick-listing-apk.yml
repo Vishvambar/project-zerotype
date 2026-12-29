@@ -3,7 +3,7 @@ name: Build BazaarSetu frontend preview APK
 on:
   workflow_dispatch:
   push:
-    branches: [feat/agentic-frontend-v2]
+    branches: [feat/agentic-frontend-v2, feat/artisan-listing-integration]
 
 permissions:
   contents: read
@@ -55,6 +55,8 @@ jobs:
           ENV
       - name: Install Flutter dependencies
         run: flutter pub get
+      - name: Verify runtime endpoint and connected workflow
+        run: flutter test test/widget_test.dart test/services/listing_session_api_test.dart test/widgets/connected_listing_flow_test.dart
       - name: Build installable preview APK
         run: flutter build apk --debug --build-name=1.0.0-preview --build-number=${{ github.run_number }}
       - name: Package APK and checksum
@@ -63,7 +65,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-debug.apk preview-artifact/BazaarSetu-Frontend-V2-Preview.apk
           cd preview-artifact
           sha256sum BazaarSetu-Frontend-V2-Preview.apk > BazaarSetu-Frontend-V2-Preview.apk.sha256
-          printf 'Commit: %s\nPackage: com.projectzerotype.app.preview\nBuild: debug / local-only preview.\n' "$GITHUB_SHA" > build-info.txt
+          printf 'Commit: %s\nPackage: com.projectzerotype.app.preview\nBuild: debug / runtime endpoint preview.\n' "$GITHUB_SHA" > build-info.txt
           cat BazaarSetu-Frontend-V2-Preview.apk.sha256
       - name: Upload test APK
         uses: actions/upload-artifact@v4

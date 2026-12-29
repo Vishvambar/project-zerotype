@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../config/routes.dart';
 import '../../controllers/language_controller.dart';
+import '../../services/listing_endpoint.dart';
 import '../quick_listing/quick_listing_copy.dart';
 import '../quick_listing/quick_listing_screen.dart' show cream, ink, teal;
 
@@ -20,6 +21,8 @@ class LanguageSelectionScreen extends StatefulWidget {
 class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
   String? _selected;
   bool _saving = false;
+  late final TextEditingController _endpoint;
+  String? _endpointError;
 
   QuickCopy get _copy => QuickCopy(_selected ?? 'en');
   String t(String en, String hi, String mr) => _copy.t(en, hi, mr);
@@ -27,7 +30,9 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
   @override
   void initState() {
     super.initState();
-    final current = context.read<LanguageController>().primaryLanguageCode;
+    final settings = context.read<LanguageController>();
+    _endpoint = TextEditingController(text: settings.listingEndpoint);
+    final current = settings.primaryLanguageCode;
     // New users make an explicit choice. Existing users see their current
     // supported listing language, without changing it until they confirm.
     if (!widget.isInitialSetup && QuickCopy(current).supported) {
@@ -35,15 +40,49 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
     }
   }
 
+  @override
+  void dispose() {
+    _endpoint.dispose();
+    super.dispose();
+  }
+
   /// Persist the selected listing language and return to the artisan home.
   Future<void> _confirm() async {
     final selected = _selected;
     if (selected == null || _saving) return;
+    try {
+      normalizeListingEndpoint(_endpoint.text);
+    } on FormatException {
+      setState(
+        () => _endpointError = t(
+          'Enter an HTTPS server URL only.',
+          'केवल HTTPS सर्वर URL डालें।',
+          'फक्त HTTPS सर्व्हर URL टाका.',
+        ),
+      );
+      return;
+    }
+    final settings = context.read<LanguageController>();
     setState(() => _saving = true);
-    await context.read<LanguageController>().setLanguagePreferences(
-      mode: LanguageDisplayMode.single,
-      primaryCode: selected,
-    );
+    try {
+      await settings.setListingEndpoint(_endpoint.text);
+      await settings.setLanguagePreferences(
+        mode: LanguageDisplayMode.single,
+        primaryCode: selected,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _endpointError = t(
+            'Could not save URL. Try again.',
+            'URL नहीं सहेजा गया।',
+            'URL जतन झाला नाही.',
+          );
+        });
+      }
+      return;
+    }
     if (!mounted) return;
     if (widget.isInitialSetup) {
       Navigator.of(context).pushReplacementNamed(AppRoutes.home);
@@ -163,7 +202,11 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
               ),
               const SizedBox(height: 16),
               Text(
-                t('Choose your language', 'अपनी भाषा चुनें', 'तुमची भाषा निवडा'),
+                t(
+                  'Choose your language',
+                  'अपनी भाषा चुनें',
+                  'तुमची भाषा निवडा',
+                ),
                 style: const TextStyle(
                   fontSize: 29,
                   fontWeight: FontWeight.w800,
@@ -188,6 +231,80 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
               _languageCard('hi', 'अ', 'हिन्दी', 'Hindi'),
               const SizedBox(height: 12),
               _languageCard('mr', 'म', 'मराठी', 'Marathi'),
+              const SizedBox(height: 22),
+              Card(
+                color: Colors.white,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        t(
+                          'AI test server (optional)',
+                          'AI टेस्ट सर्वर (वैकल्पिक)',
+                          'AI चाचणी सर्व्हर (ऐच्छिक)',
+                        ),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 17,
+                          color: ink,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        key: const ValueKey('listing-endpoint'),
+                        controller: _endpoint,
+                        enabled: !_saving,
+                        keyboardType: TextInputType.url,
+                        autocorrect: false,
+                        maxLines: 1,
+                        decoration: InputDecoration(
+                          labelText: t(
+                            'Server URL',
+                            'सर्वर URL',
+                            'सर्व्हर URL',
+                          ),
+                          hintText: 'https://your-test-server.example',
+                          border: const OutlineInputBorder(),
+                          errorText: _endpointError,
+                          suffixIcon: IconButton(
+                            tooltip: t(
+                              'Clear server URL',
+                              'URL हटाएँ',
+                              'URL काढा',
+                            ),
+                            onPressed: _saving
+                                ? null
+                                : () {
+                                    _endpoint.clear();
+                                    setState(() => _endpointError = null);
+                                  },
+                            icon: const Icon(Icons.clear),
+                          ),
+                        ),
+                        onChanged: (_) {
+                          if (_endpointError != null)
+                            setState(() => _endpointError = null);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        t(
+                          'Paste your trusted testing server URL. Leave blank to work offline. You can change it anytime.',
+                          'विश्वसनीय टेस्ट सर्वर का URL डालें। ऑफलाइन उपयोग के लिए खाली छोड़ें।',
+                          'विश्वसनीय चाचणी सर्व्हरचा URL टाका. ऑफलाइन वापरासाठी रिकामा ठेवा.',
+                        ),
+                        style: const TextStyle(fontSize: 13, color: ink),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -239,7 +356,7 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
                 const SizedBox(height: 10),
                 Text(
                   t(
-                    'You can change your language anytime.',
+                    'You can change your language and server URL anytime.',
                     'आप कभी भी अपनी भाषा बदल सकते हैं।',
                     'तुम्ही कधीही भाषा बदलू शकता.',
                   ),

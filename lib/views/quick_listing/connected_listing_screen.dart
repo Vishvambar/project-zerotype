@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -58,6 +59,8 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
   String? _error;
   String? _editGroup;
   bool _studioLoaded = false;
+  Future<Uint8List>? _studioFuture;
+  String? _studioPath;
   Timer? _poll;
   String get id => widget.draft.connectedSessionId!;
   Map<String, dynamic> get _data =>
@@ -104,6 +107,8 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
       setState(() {
         if (_state?['studio_url'] != result['studio_url']) {
           _studioLoaded = false;
+          _studioFuture = null;
+          _studioPath = null;
         }
         _state = result;
         _error = null;
@@ -235,32 +240,54 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
         ),
       ]);
     }
+    if (_studioPath != path || _studioFuture == null) {
+      _studioLoaded = false;
+      _studioPath = path;
+      _studioFuture = widget.api.getStudioPreview(id, path);
+    }
     return _card([
       Text(
         t('Check the prepared photo', 'तैयार फोटो जाँचें', 'तयार फोटो तपासा'),
         style: const TextStyle(fontWeight: FontWeight.bold),
       ),
-      Image.network(
-        uri.toString(),
-        height: 160,
-        fit: BoxFit.contain,
-        frameBuilder: (context, child, frame, synchronous) {
-          if ((frame != null || synchronous) && !_studioLoaded) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted && !_studioLoaded) {
-                setState(() => _studioLoaded = true);
-              }
-            });
+      FutureBuilder<Uint8List>(
+        future: _studioFuture,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return TextButton(
+              onPressed: () => setState(() {
+                _studioLoaded = false;
+                _studioFuture = widget.api.getStudioPreview(id, path);
+              }),
+              child: Text(
+                t('Retry prepared photo', 'फोटो फिर खोलें', 'फोटो पुन्हा उघडा'),
+              ),
+            );
           }
-          return child;
+          if (!snapshot.hasData) return const LinearProgressIndicator();
+          return Image.memory(
+            snapshot.data!,
+            height: 160,
+            fit: BoxFit.contain,
+            frameBuilder: (context, child, frame, synchronous) {
+              if ((frame != null || synchronous) && !_studioLoaded) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && !_studioLoaded && _studioPath == path) {
+                    setState(() => _studioLoaded = true);
+                  }
+                });
+              }
+              return child;
+            },
+            errorBuilder: (_, _, _) => Text(
+              t(
+                'Could not decode the photo.',
+                'फोटो नहीं खुली।',
+                'फोटो उघडला नाही.',
+              ),
+            ),
+          );
         },
-        errorBuilder: (context, error, stack) => Text(
-          t(
-            'Could not load the photo. Reconnect before approval.',
-            'फोटो नहीं खुली। पुष्टि से पहले फिर जोड़ें।',
-            'फोटो उघडला नाही. पुष्टीपूर्वी पुन्हा जोडा.',
-          ),
-        ),
       ),
     ]);
   }
