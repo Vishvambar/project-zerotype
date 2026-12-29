@@ -38,6 +38,8 @@ void main() {
   testWidgets('BazaarSetu first launch opens language selection screen', (
     WidgetTester tester,
   ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     SharedPreferences.setMockInitialValues({});
 
     final languageCtrl = LanguageController();
@@ -52,13 +54,74 @@ void main() {
 
     await tester.pump();
 
-    // Verify Language selection title and mode options are shown on first launch
-    expect(
-      find.text('Choose Your Language Display\nअपनी भाषा चुनें'),
-      findsOneWidget,
+    expect(find.text('Choose your language'), findsOneWidget);
+    expect(find.text('English'), findsOneWidget);
+    expect(find.text('हिन्दी'), findsOneWidget);
+    // Scroll the short phone layout to the last option.
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('language-mr')),
+      150,
+      scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Single Language • एक भाषा'), findsOneWidget);
-    expect(find.text('Bilingual (2) • दो भाषाएँ (2)'), findsOneWidget);
+    expect(find.text('मराठी'), findsOneWidget);
+    final confirm = find.byKey(const ValueKey('language-confirm'));
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+
+    final marathi = find.byKey(const ValueKey('language-mr'));
+    await tester.ensureVisible(marathi);
+    await tester.tap(marathi);
+    await tester.pumpAndSettle();
+    expect(find.text('पुढे जा'), findsOneWidget);
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(find.text('कारागीर केंद्र'), findsOneWidget);
+    expect(languageCtrl.primaryLanguageCode, 'mr');
+    expect(languageCtrl.displayMode, LanguageDisplayMode.single);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('bazaarsetu_primary_language'), 'mr');
+    expect(prefs.getBool('bazaarsetu_language_setup_done'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('language settings keep selection until confirmed', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final languageCtrl = LanguageController(autoLoad: false);
+    await languageCtrl.setLanguagePreferences(
+      mode: LanguageDisplayMode.single,
+      primaryCode: 'en',
+    );
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: languageCtrl,
+        child: const BazaarSetuApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Language'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('language-hi')));
+    await tester.pumpAndSettle();
+    expect(languageCtrl.primaryLanguageCode, 'en');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Karigar Hub'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Language'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('language-hi')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('language-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.text('कारीगर केंद्र'), findsOneWidget);
+    expect(languageCtrl.primaryLanguageCode, 'hi');
+    final restored = LanguageController(autoLoad: false);
+    addTearDown(restored.dispose);
+    await restored.loadLanguagePreference();
+    expect(restored.primaryLanguageCode, 'hi');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('BilingualText switches between single and bilingual modes', (

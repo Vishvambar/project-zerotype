@@ -40,3 +40,9 @@ other languages use an explicit English fallback. Native media stays in app
 storage; browser drafts retain bounded review thumbnails only, not original
 images or voice across sessions. Devices with a shared profile do not have
 authenticated tenant isolation. Backend integration and field evidence are future work.
+
+The V2 language setup now offers only the three currently translated listing
+languages (English, Hindi, Marathi) as native-script choices. First launch
+requires an explicit selection; returning users can change it from Home.
+The stored multilingual controller and backend language integrations are retained
+for future work; the preview does not claim all 23 languages or bilingual listing UI.

@@ -17,7 +17,8 @@ BazaarSetu is a voice-first, zero-typing mobile cataloging engine built to onboa
 
 Home → Capture (photo + optional voice) → Review → Confirm local save.
 Products shows saved local drafts. Orders and Earnings are clearly marked
-as not connected. Language selection and a local seller profile remain.
+as not connected. Onboarding shows three large, native-script options (English, Hindi and Marathi),
+then saves one listing language locally. A local seller profile remains.
 No Help entry, legacy route, mandatory interview or publishing path remains.
 The original application is available on both main branches.
 
