@@ -128,7 +128,7 @@ void main() {
 
     final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(
-      app.routes.keys,
+      app.routes?.keys,
       unorderedEquals(['/', '/language-selection', '/seller-profile']),
     );
     expect(find.byTooltip('Help'), findsNothing);
