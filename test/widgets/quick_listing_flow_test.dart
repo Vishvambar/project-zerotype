@@ -300,6 +300,10 @@ void main() {
       ),
     );
     expect(find.text('तुमच्या उत्पादनाबद्दल सांगा'), findsOneWidget);
+    // The voice-first primary action must be reachable without scrolling.
+    final record = tester.getRect(find.byKey(const ValueKey('story-record')));
+    final skip = tester.getRect(find.text('आत्ता वगळा'));
+    expect(record.bottom, lessThan(skip.top));
     await tester.tap(find.text('आत्ता वगळा'));
     await tester.pumpAndSettle();
     expect(find.text('माहिती तपासा'), findsOneWidget);

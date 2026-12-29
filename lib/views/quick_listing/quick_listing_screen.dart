@@ -660,29 +660,6 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       ),
     ),
     _card([
-      if (draft.photos.isNotEmpty) _photo(draft.photos.first, height: 100),
-      const SizedBox(height: 10),
-      Text(
-        t(
-          'What would you tell a customer?',
-          'ग्राहक को क्या बताएँगे?',
-          'ग्राहकाला काय सांगाल?',
-        ),
-        style: const TextStyle(
-          fontSize: 19,
-          fontWeight: FontWeight.bold,
-          color: ink,
-        ),
-      ),
-      const SizedBox(height: 8),
-      Text(
-        t(
-          'You can talk about how you made it, what makes it special, its materials or price. Share only what you know.',
-          'कैसे बनाया, क्या खास है, सामग्री या कीमत बताएँ। केवल वही बताएँ जो जानते हैं।',
-          'कसे बनवले, काय खास आहे, साहित्य किंवा किंमत सांगा. जे माहीत आहे तेच सांगा.',
-        ),
-      ),
-      const SizedBox(height: 18),
       FilledButton.icon(
         key: const ValueKey('story-record'),
         onPressed: draft.demo || _busy || _playing ? null : _toggleRecording,
@@ -730,6 +707,28 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
           ),
         ),
       ],
+      const SizedBox(height: 16),
+      Text(
+        t(
+          'What would you tell a customer?',
+          'ग्राहक को क्या बताएँगे?',
+          'ग्राहकाला काय सांगाल?',
+        ),
+        style: const TextStyle(
+          fontSize: 19,
+          fontWeight: FontWeight.bold,
+          color: ink,
+        ),
+      ),
+      const SizedBox(height: 8),
+      Text(
+        t(
+          'You can talk about how you made it, what makes it special, its materials or price. Share only what you know.',
+          'कैसे बनाया, क्या खास है, सामग्री या कीमत बताएँ। केवल वही बताएँ जो जानते हैं।',
+          'कसे बनवले, काय खास आहे, साहित्य किंवा किंमत सांगा. जे माहीत आहे तेच सांगा.',
+        ),
+      ),
+
       const SizedBox(height: 8),
       Text(
         t(
