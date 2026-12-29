@@ -113,6 +113,8 @@ void main() {
         220,
         scrollable: find.byType(Scrollable).first,
       );
+      await Scrollable.ensureVisible(tester.element(confirm), alignment: 0.4);
+      await tester.pumpAndSettle();
       await tester.tap(confirm);
       await tester.pumpAndSettle();
       expect(revision, 1);
@@ -124,12 +126,15 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      await Scrollable.ensureVisible(tester.element(price), alignment: 0.4);
+      await tester.pumpAndSettle();
       await tester.enterText(price, '150');
       final stock = find.byWidgetPredicate(
         (w) =>
             w is TextField && w.decoration?.labelText == 'Available quantity',
       );
-      await tester.ensureVisible(stock);
+      await Scrollable.ensureVisible(tester.element(stock), alignment: 0.4);
+      await tester.pumpAndSettle();
       await tester.enterText(stock, '4');
       await tester.pumpAndSettle();
       final priceConfirm = find.text('Confirm price & quantity');
@@ -138,6 +143,11 @@ void main() {
         220,
         scrollable: find.byType(Scrollable).first,
       );
+      await Scrollable.ensureVisible(
+        tester.element(priceConfirm),
+        alignment: 0.4,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(priceConfirm);
       await tester.pumpAndSettle();
       expect(revision, 2);
@@ -148,6 +158,8 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      await Scrollable.ensureVisible(tester.element(approve), alignment: 0.4);
+      await tester.pumpAndSettle();
       await tester.tap(approve);
       await tester.pumpAndSettle();
       expect(approved, isTrue);

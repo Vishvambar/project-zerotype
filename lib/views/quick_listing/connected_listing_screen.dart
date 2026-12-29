@@ -534,6 +534,7 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
           child: ListView(
+            key: ValueKey((_state?['revision'], _state?['status'], _editGroup)),
             padding: const EdgeInsets.all(18),
             children: [
               if (_error != null)
