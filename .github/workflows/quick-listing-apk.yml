@@ -1,15 +1,9 @@
 name: Build BazaarSetu frontend preview APK
 
 on:
+  workflow_dispatch:
   push:
     branches: [feat/agentic-frontend-v2]
-    paths:
-      - 'lib/**'
-      - 'assets/**'
-      - 'android/**'
-      - 'pubspec.yaml'
-      - 'pubspec.lock'
-      - '.github/workflows/quick-listing-apk.yml'
 
 permissions:
   contents: read
@@ -20,6 +14,8 @@ concurrency:
 
 jobs:
   preview-apk:
+    # Build only on explicit manual dispatch or a deliberately opted-in commit.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

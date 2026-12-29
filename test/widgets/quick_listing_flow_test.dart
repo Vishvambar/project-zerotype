@@ -231,7 +231,8 @@ void main() {
         ),
       );
       final record = find.byKey(const ValueKey('story-record'));
-      await tester.ensureVisible(record);
+      await Scrollable.ensureVisible(tester.element(record), alignment: 0.4);
+      await tester.pumpAndSettle();
       await tester.tap(record);
       await tester.pumpAndSettle();
       expect(find.text('Stop recording'), findsOneWidget);
@@ -247,19 +248,24 @@ void main() {
       await tester.pumpAndSettle();
       expect(draft.voicePath, '/recording-1.wav');
       final play = find.text('Listen to my recording');
-      await tester.ensureVisible(play);
+      await Scrollable.ensureVisible(tester.element(play), alignment: 0.4);
+      await tester.pumpAndSettle();
       await tester.tap(play);
       await tester.pumpAndSettle();
       expect(audio.played, draft.voicePath);
-      await tester.ensureVisible(record);
+      await Scrollable.ensureVisible(tester.element(record), alignment: 0.4);
+      await tester.pumpAndSettle();
       await tester.tap(record);
+      await tester.pumpAndSettle();
+      await Scrollable.ensureVisible(tester.element(record), alignment: 0.4);
       await tester.pumpAndSettle();
       await tester.tap(record);
       await tester.pumpAndSettle();
       expect(draft.voicePath, '/recording-2.wav');
       // A failed replacement must not destroy the earlier source.
       audio.fail = true;
-      await tester.ensureVisible(record);
+      await Scrollable.ensureVisible(tester.element(record), alignment: 0.4);
+      await tester.pumpAndSettle();
       await tester.tap(record);
       await tester.pumpAndSettle();
       expect(draft.voicePath, '/recording-2.wav');
