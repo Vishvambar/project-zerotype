@@ -11,6 +11,9 @@ class ListingDraft {
   final bool demo;
   final List<ListingPhoto> photos = [];
   String? voicePath;
+  // Original seller wording. Never synthesized or inferred from the photo.
+  String artisanDescription = '';
+  bool storyStepCompleted = false;
   String name = '';
   String material = '';
   // Candidate values are provided only by a future service or an explicitly labelled demo.
@@ -90,6 +93,8 @@ class ListingDraft {
     'demo': demo,
     'photos': photos.map((p) => p.toJson()).toList(),
     'voicePath': voicePath,
+    'artisanDescription': artisanDescription,
+    'storyStepCompleted': storyStepCompleted,
     'name': name,
     'material': material,
     'size': size,
@@ -113,6 +118,8 @@ class ListingDraft {
       ),
     );
     draft.voicePath = json['voicePath'] as String?;
+    draft.artisanDescription = json['artisanDescription'] as String? ?? '';
+    draft.storyStepCompleted = json['storyStepCompleted'] == true;
     draft.name = json['name'] as String? ?? '';
     draft.material = json['material'] as String? ?? '';
     draft.materialCandidates.addAll(

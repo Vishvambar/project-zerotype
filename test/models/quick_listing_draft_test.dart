@@ -90,4 +90,27 @@ void main() {
     draft.changed();
     expect(draft.approve(draft.revision), isTrue);
   });
+
+  test('older drafts load without fabricating any story', () {
+    final old = completeDraft().toJson()
+      ..remove('artisanDescription')
+      ..remove('storyStepCompleted');
+    final restored = ListingDraft.fromJson(old);
+    expect(restored.artisanDescription, isEmpty);
+    expect(restored.storyStepCompleted, isFalse);
+  });
+
+  test('story is optional and changes invalidate local approval', () {
+    final draft = completeDraft();
+    expect(draft.approve(draft.revision), isTrue);
+    draft.artisanDescription = 'Original artisan wording';
+    draft.changed();
+    expect(draft.approved, isFalse);
+    expect(draft.issues, isEmpty);
+    expect(
+      ListingDraft.fromJson(draft.toJson()).artisanDescription,
+      'Original artisan wording',
+    );
+    expect(draft.approve(draft.revision), isTrue);
+  });
 }

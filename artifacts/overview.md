@@ -2,7 +2,7 @@
 
 > **Frontend V2 branch:** The original guided listing UI is preserved on the
 > original `main` branches (baseline `6bbe83d`), not in this application.
-> This branch uses the standalone local-first Capture → Review → Confirm
+> This branch uses the standalone local-first Capture → Story → Review → Confirm
 > workflow. AI, live marketplace, payments and backend integration are not yet
 > connected. The older backend descriptions below are reference material only.
 
@@ -29,8 +29,8 @@
 
 ## Quick listing frontend preview (feature branch)
 
-The default seller home now offers a three-stage local flow: capture photos and
-optional voice, review seller-entered fields and price/quantity, then explicitly
+The default seller home now offers a four-stage local flow: capture photos, tell the product story
+using voice, text or skip, review seller-entered fields and price/quantity, then explicitly
 confirm an exact revision. The new preview keeps drafts separate from the legacy
 catalogue. It does not invoke AI services, publish to ONDC, calculate fees or
 fabricate missing attributes. Orders and earnings identify the missing integration.
@@ -46,3 +46,9 @@ languages (English, Hindi, Marathi) as native-script choices. First launch
 requires an explicit selection; returning users can change it from Home.
 The stored multilingual controller and backend language integrations are retained
 for future work; the preview does not claim all 23 languages or bilingual listing UI.
+
+The optional story step encourages a free-form artisan account rather than a
+mandatory interview. Recording, playback, replacement, removal and editable text
+are available. Review and confirmation show the original seller description and
+voice reference separately; nothing claims to be AI-generated or transcribed.
+Existing local drafts load with an empty story if they lack the new fields.

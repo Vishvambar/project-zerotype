@@ -2,7 +2,7 @@
 
 > **Frontend V2 branch:** The original guided listing UI is preserved on the
 > original `main` branches (baseline `6bbe83d`), not in this application.
-> This branch uses the standalone local-first Capture → Review → Confirm
+> This branch uses the standalone local-first Capture → Story → Review → Confirm
 > workflow. AI, live marketplace, payments and backend integration are not yet
 > connected. The older backend descriptions below are reference material only.
 
@@ -15,7 +15,10 @@ BazaarSetu is a voice-first, zero-typing mobile cataloging engine built to onboa
 
 ## Current V2 workflow
 
-Home → Capture (photo + optional voice) → Review → Confirm local save.
+Home → Capture photo → Tell your product story (voice, text or skip) → Review → Confirm local save.
+The original artisan recording and seller-written description stay separate from
+AI suggestions. The preview does not transcribe or generate a description;
+review and confirmation preserve the seller’s own words.
 Products shows saved local drafts. Orders and Earnings are clearly marked
 as not connected. Onboarding shows three large, native-script options (English, Hindi and Marathi),
 then saves one listing language locally. A local seller profile remains.

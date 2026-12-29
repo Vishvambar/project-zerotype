@@ -57,4 +57,20 @@ void main() {
     expect(restored.length, 20);
     expect(restored.map((d) => d.name).toSet().length, 20);
   });
+
+  test(
+    'story-only local draft retains original script and source reference',
+    () async {
+      final store = ListingStore();
+      final draft = ListingDraft()
+        ..artisanDescription = 'माझ्या गावातील माती'
+        ..voicePath = '/local/voice.wav'
+        ..storyStepCompleted = true;
+      await store.save(draft);
+      final restored = (await store.load()).single;
+      expect(restored.artisanDescription, draft.artisanDescription);
+      expect(restored.voicePath, draft.voicePath);
+      expect(restored.storyStepCompleted, isTrue);
+    },
+  );
 }

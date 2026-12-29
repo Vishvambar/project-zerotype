@@ -14,7 +14,7 @@ const ink = Color(0xFF182B2C);
 const teal = Color(0xFF175B53);
 const clay = Color(0xFFA3442E);
 
-/// Three stages: capture, review and explicit local approval.
+/// Capture, optional artisan story, review and explicit local approval.
 /// The preview never calls an AI model, server, or marketplace.
 class QuickListingScreen extends StatefulWidget {
   const QuickListingScreen({
@@ -22,10 +22,12 @@ class QuickListingScreen extends StatefulWidget {
     required this.draft,
     required this.store,
     required this.copy,
+    this.audio,
   });
   final ListingDraft draft;
   final ListingStore store;
   final QuickCopy copy;
+  final AudioService? audio;
   @override
   State<QuickListingScreen> createState() => _QuickListingScreenState();
 }
@@ -34,7 +36,10 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
   late final ListingDraft draft = widget.draft;
   QuickCopy get copy => widget.copy;
   String t(String en, String hi, String mr) => copy.t(en, hi, mr);
-  final _audio = AudioService();
+  late final _audio = widget.audio ?? AudioService();
+  late final TextEditingController _description = TextEditingController(
+    text: draft.artisanDescription,
+  );
   final _picker = ImagePicker();
   late final TextEditingController _name = TextEditingController(
     text: draft.name,
@@ -67,11 +72,11 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
   void initState() {
     super.initState();
     if (draft.approved) {
-      _step = 2;
+      _step = 3;
       _reviewedRevision = draft.revision;
       _saved = true;
     } else if (draft.photos.isNotEmpty || draft.demo) {
-      _step = 1;
+      _step = draft.storyStepCompleted ? 2 : 1;
     }
   }
 
@@ -79,7 +84,15 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
   void dispose() {
     _recordingLimit?.cancel();
     unawaited(_audio.dispose());
-    for (final controller in [_name, _material, _size, _price, _cost, _stock]) {
+    for (final controller in [
+      _description,
+      _name,
+      _material,
+      _size,
+      _price,
+      _cost,
+      _stock,
+    ]) {
       controller.dispose();
     }
     super.dispose();
@@ -153,6 +166,8 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
         if (path != null && path.isNotEmpty) {
           final retained = await widget.store.retainVoice(draft.id, path);
           if (mounted) _edit(() => draft.voicePath = retained);
+        } else {
+          throw StateError('No recording was produced');
         }
         if (mounted) setState(() => _recording = false);
       } else {
@@ -169,9 +184,9 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
         setState(() {
           _recording = false;
           _error = t(
-            'Microphone unavailable. You can continue without voice.',
-            'माइक उपलब्ध नहीं है। बिना आवाज़ के आगे बढ़ें।',
-            'माइक उपलब्ध नाही. आवाजाशिवाय पुढे जा.',
+            'Could not record voice. Try again or write your description.',
+            'रिकॉर्डिंग नहीं हुई। फिर कोशिश करें या विवरण लिखें।',
+            'आवाज रेकॉर्ड झाला नाही. पुन्हा प्रयत्न करा किंवा वर्णन लिहा.',
           );
         });
       }
@@ -202,12 +217,12 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
 
   /// Require a real photo unless in the explicitly labelled example.
   Future<void> _next() async {
-    if (_busy || _recording) return;
+    if (_busy || _recording || _playing) return;
     if (_step == 0 && draft.photos.isEmpty && !draft.demo) {
       setState(() => _error = _issueText(ListingIssue.photo));
       return;
     }
-    if (_step == 1 && draft.issues.isNotEmpty) {
+    if (_step == 2 && draft.issues.isNotEmpty) {
       setState(() => _error = _issueText(draft.issues.first));
       return;
     }
@@ -215,23 +230,28 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       _busy = true;
       _error = null;
     });
+    if (_step == 1 && !draft.storyStepCompleted) {
+      draft.storyStepCompleted = true;
+      draft.changed();
+    }
+    FocusScope.of(context).unfocus();
     final stored = await _persist();
     if (!mounted) return;
     setState(() {
       _busy = false;
       if (stored) {
         _step++;
-        if (_step == 2) _reviewedRevision = draft.revision;
+        if (_step == 3) _reviewedRevision = draft.revision;
       }
     });
   }
 
   /// Store only the exact confirmed local version. Never invoke legacy publish.
   Future<void> _approve() async {
-    if (_busy || _saved) return;
+    if (_busy || _saved || _playing) return;
     if (_reviewedRevision == null || !draft.approve(_reviewedRevision!)) {
       setState(() {
-        _step = 1;
+        _step = 2;
         _error = t(
           'Details changed. Review them again.',
           'जानकारी बदली है। दोबारा जाँचें।',
@@ -251,7 +271,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
   }
 
   Future<void> _saveAndExit() async {
-    if (_busy || _recording) return;
+    if (_busy || _recording || _playing) return;
     setState(() => _busy = true);
     final stored = await _persist();
     if (!mounted) return;
@@ -316,11 +336,12 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
   Widget build(BuildContext context) {
     final titles = [
       t('Capture', 'फोटो', 'फोटो'),
+      t('Story', 'कहानी', 'कथा'),
       t('Review', 'जाँचें', 'तपासा'),
       t('Confirm', 'पुष्टि', 'पुष्टी'),
     ];
     return PopScope(
-      canPop: !_busy && !_recording,
+      canPop: !_busy && !_recording && !_playing,
       child: Scaffold(
         backgroundColor: cream,
         appBar: AppBar(
@@ -328,7 +349,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
           foregroundColor: ink,
           elevation: 0,
           leading: BackButton(
-            onPressed: _busy || _recording
+            onPressed: _busy || _recording || _playing
                 ? null
                 : () {
                     if (_step > 0 && !_saved) {
@@ -345,7 +366,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
           title: Text(t('New product', 'नया उत्पाद', 'नवीन उत्पादन')),
           actions: [
             TextButton(
-              onPressed: _busy || _recording ? null : _saveAndExit,
+              onPressed: _busy || _recording || _playing ? null : _saveAndExit,
               child: Text(t('Save & exit', 'सहेजें', 'जतन करा')),
             ),
           ],
@@ -355,11 +376,12 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 600),
               child: ListView(
+                key: ValueKey(_step),
                 padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
                 children: [
                   Row(
                     children: List.generate(
-                      3,
+                      titles.length,
                       (index) => Expanded(
                         child: Column(
                           children: [
@@ -402,8 +424,9 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
                   if (_error != null)
                     _notice(_error!, Icons.error_outline, warning: true),
                   if (_step == 0) ..._capture(),
-                  if (_step == 1) ..._review(),
-                  if (_step == 2) ..._confirm(),
+                  if (_step == 1) ..._story(),
+                  if (_step == 2) ..._review(),
+                  if (_step == 3) ..._confirm(),
                 ],
               ),
             ),
@@ -425,11 +448,11 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
                       backgroundColor: teal,
                       foregroundColor: Colors.white,
                     ),
-                    onPressed: _busy || _recording
+                    onPressed: _busy || _recording || _playing
                         ? null
                         : _saved
                         ? _saveAndExit
-                        : _step == 2
+                        : _step == 3
                         ? _approve
                         : _next,
                     child: _busy
@@ -440,31 +463,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
                               color: Colors.white,
                             ),
                           )
-                        : Text(
-                            _saved
-                                ? t(
-                                    'Back to home',
-                                    'होम पर जाएँ',
-                                    'मुख्य पानावर जा',
-                                  )
-                                : _step == 0
-                                ? t(
-                                    'Review details',
-                                    'जानकारी जाँचें',
-                                    'माहिती तपासा',
-                                  )
-                                : _step == 1
-                                ? t(
-                                    'See final product',
-                                    'अंतिम उत्पाद देखें',
-                                    'अंतिम उत्पादन पहा',
-                                  )
-                                : t(
-                                    'Approve & save locally',
-                                    'पुष्टि करके सहेजें',
-                                    'पुष्टी करून जतन करा',
-                                  ),
-                          ),
+                        : Text(_nextLabel()),
                   ),
                 ),
               ),
@@ -472,6 +471,29 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  bool get _hasStory =>
+      draft.voicePath != null || draft.artisanDescription.trim().isNotEmpty;
+
+  String _nextLabel() {
+    if (_saved) return t('Back to home', 'होम पर जाएँ', 'मुख्य पानावर जा');
+    if (_step == 0) {
+      return t('Tell your story', 'अपनी बात बताएँ', 'तुमची गोष्ट सांगा');
+    }
+    if (_step == 1) {
+      return _hasStory
+          ? t('Review details', 'जानकारी जाँचें', 'माहिती तपासा')
+          : t('Skip for now', 'अभी छोड़ें', 'आत्ता वगळा');
+    }
+    if (_step == 2) {
+      return t('See final product', 'अंतिम उत्पाद देखें', 'अंतिम उत्पादन पहा');
+    }
+    return t(
+      'Approve & save locally',
+      'पुष्टि करके सहेजें',
+      'पुष्टी करून जतन करा',
     );
   }
 
@@ -543,9 +565,9 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
     _heading(
       t('Show your product', 'अपना उत्पाद दिखाएँ', 'तुमचे उत्पादन दाखवा'),
       t(
-        'One clear photo is enough to start. Tell us more if you want.',
-        'शुरू करने के लिए एक साफ़ फोटो काफी है। चाहें तो और बताएँ।',
-        'सुरुवातीला एक स्पष्ट फोटो पुरेसा आहे. हवे असल्यास अधिक सांगा.',
+        'One clear photo is enough to start. Next, tell us about your product.',
+        'शुरू करने के लिए एक साफ़ फोटो काफी है। फिर अपने उत्पाद के बारे में बताएँ।',
+        'सुरुवातीला एक स्पष्ट फोटो पुरेसा आहे. नंतर उत्पादनाबद्दल सांगा.',
       ),
     ),
     _card([
@@ -574,7 +596,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
         Align(
           alignment: Alignment.centerRight,
           child: TextButton.icon(
-            onPressed: _busy || _recording
+            onPressed: _busy || _recording || _playing
                 ? null
                 : () => _edit(() => draft.photos.remove(photo)),
             icon: const Icon(Icons.remove_circle_outline),
@@ -621,15 +643,33 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
           ),
         ),
     ]),
+  ];
+
+  // The artisan's own account is encouraged, never a mandatory interview.
+  List<Widget> _story() => [
+    _heading(
+      t(
+        'Tell us about your product',
+        'अपने उत्पाद के बारे में बताएँ',
+        'तुमच्या उत्पादनाबद्दल सांगा',
+      ),
+      t(
+        'Your words make your craft unique. Speak naturally in your own language.',
+        'आपके शब्द आपकी कला को खास बनाते हैं। अपनी भाषा में सहजता से बोलें।',
+        'तुमचे शब्द तुमची कला खास बनवतात. तुमच्या भाषेत सहज बोला.',
+      ),
+    ),
     _card([
+      if (draft.photos.isNotEmpty) _photo(draft.photos.first, height: 100),
+      const SizedBox(height: 10),
       Text(
         t(
-          'Tell us about it (optional)',
-          'इसके बारे में बताएँ (वैकल्पिक)',
-          'याबद्दल सांगा (ऐच्छिक)',
+          'What would you tell a customer?',
+          'ग्राहक को क्या बताएँगे?',
+          'ग्राहकाला काय सांगाल?',
         ),
         style: const TextStyle(
-          fontSize: 18,
+          fontSize: 19,
           fontWeight: FontWeight.bold,
           color: ink,
         ),
@@ -637,53 +677,190 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       const SizedBox(height: 8),
       Text(
         t(
-          'Record in your language. AI transcription is not connected in this preview.',
-          'अपनी भाषा में रिकॉर्ड करें। इस संस्करण में AI लेखन नहीं जुड़ा है।',
-          'तुमच्या भाषेत रेकॉर्ड करा. या आवृत्तीत AI लिप्यंतरण जोडलेले नाही.',
+          'You can talk about how you made it, what makes it special, its materials or price. Share only what you know.',
+          'कैसे बनाया, क्या खास है, सामग्री या कीमत बताएँ। केवल वही बताएँ जो जानते हैं।',
+          'कसे बनवले, काय खास आहे, साहित्य किंवा किंमत सांगा. जे माहीत आहे तेच सांगा.',
         ),
       ),
-      const SizedBox(height: 10),
-      OutlinedButton.icon(
+      const SizedBox(height: 18),
+      FilledButton.icon(
+        key: const ValueKey('story-record'),
         onPressed: draft.demo || _busy || _playing ? null : _toggleRecording,
-        icon: Icon(_recording ? Icons.stop_circle_outlined : Icons.mic_none),
+        icon: Icon(
+          _recording ? Icons.stop_circle_outlined : Icons.mic_none,
+          size: 30,
+        ),
         label: Text(
           _recording
               ? t('Stop recording', 'रिकॉर्डिंग रोकें', 'रेकॉर्डिंग थांबवा')
-              : t('Record voice', 'आवाज़ रिकॉर्ड करें', 'आवाज रेकॉर्ड करा'),
+              : draft.voicePath == null
+              ? t(
+                  'Record my story',
+                  'अपनी बात रिकॉर्ड करें',
+                  'माझी गोष्ट रेकॉर्ड करा',
+                )
+              : t('Record again', 'फिर रिकॉर्ड करें', 'पुन्हा रेकॉर्ड करा'),
         ),
-        style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+        style: FilledButton.styleFrom(
+          backgroundColor: _recording ? clay : teal,
+          foregroundColor: Colors.white,
+          minimumSize: const Size.fromHeight(64),
+        ),
       ),
-      if (draft.voicePath != null && !_recording) ...[
-        OutlinedButton.icon(
-          onPressed: _playing ? null : _playVoice,
-          icon: const Icon(Icons.play_arrow),
-          label: Text(
+      if (_recording)
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Text(
             t(
+              'Recording • up to 2 minutes',
+              'रिकॉर्डिंग • 2 मिनट तक',
+              'रेकॉर्डिंग • २ मिनिटांपर्यंत',
+            ),
+          ),
+        ),
+      if (draft.voicePath != null && !_recording) ...[
+        const SizedBox(height: 8),
+        _voicePlayback(),
+        TextButton(
+          onPressed: _busy || _playing
+              ? null
+              : () => _edit(() => draft.voicePath = null),
+          child: Text(
+            t('Remove recording', 'रिकॉर्डिंग हटाएँ', 'रेकॉर्डिंग काढा'),
+          ),
+        ),
+      ],
+      const SizedBox(height: 8),
+      Text(
+        t(
+          'Your recording is kept as source evidence. Automatic transcription is not connected yet.',
+          'रिकॉर्डिंग मूल जानकारी के रूप में रखी जाती है। अभी अपने-आप लिखने की सुविधा नहीं जुड़ी है।',
+          'रेकॉर्डिंग मूळ माहिती म्हणून ठेवली जाते. स्वयंचलित लिप्यंतरण अजून जोडलेले नाही.',
+        ),
+      ),
+      if (kIsWeb)
+        Text(
+          t(
+            'Browser recordings are available only in this session.',
+            'ब्राउज़र की रिकॉर्डिंग केवल इस सत्र में है।',
+            'ब्राउझर रेकॉर्डिंग फक्त या सत्रात उपलब्ध आहे.',
+          ),
+        ),
+      if (draft.demo)
+        Text(
+          t(
+            'Example: try writing a story below.',
+            'उदाहरण: नीचे लिखकर देखें।',
+            'नमुना: खाली लिहून पहा.',
+          ),
+        ),
+    ]),
+    _card([
+      Text(
+        t(
+          'Or write in your own words',
+          'या अपने शब्दों में लिखें',
+          'किंवा तुमच्या शब्दांत लिहा',
+        ),
+        style: const TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.bold,
+          color: ink,
+        ),
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        key: const ValueKey('artisan-description'),
+        controller: _description,
+        enabled: !_busy && !_recording && !_playing,
+        minLines: 3,
+        maxLines: 5,
+        maxLength: 2000,
+        keyboardType: TextInputType.multiline,
+        decoration: InputDecoration(
+          hintText: t(
+            'Tell your story here…',
+            'अपनी बात यहाँ लिखें…',
+            'तुमची गोष्ट इथे लिहा…',
+          ),
+          border: const OutlineInputBorder(),
+        ),
+        onChanged: (value) => _edit(() => draft.artisanDescription = value),
+      ),
+      Text(
+        t(
+          'Optional. You can continue without a recording or description.',
+          'वैकल्पिक। बिना रिकॉर्डिंग या विवरण के भी आगे बढ़ सकते हैं।',
+          'ऐच्छिक. रेकॉर्डिंग किंवा वर्णनाशिवायही पुढे जाऊ शकता.',
+        ),
+      ),
+    ]),
+  ];
+
+  Widget _voicePlayback() => OutlinedButton.icon(
+    onPressed: _busy || _recording
+        ? null
+        : _playing
+        ? () => _audio.stopPlayback()
+        : _playVoice,
+    icon: Icon(_playing ? Icons.stop : Icons.play_arrow),
+    label: Text(
+      _playing
+          ? t('Stop playback', 'सुनना रोकें', 'ऐकणे थांबवा')
+          : t(
               'Listen to my recording',
               'अपनी रिकॉर्डिंग सुनें',
               'माझे रेकॉर्डिंग ऐका',
             ),
-          ),
+    ),
+    style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+  );
+
+  Widget _storySummary({bool editable = false}) => _card([
+    Text(
+      t('Your own description', 'आपका अपना विवरण', 'तुमचे स्वतःचे वर्णन'),
+      style: const TextStyle(
+        fontSize: 19,
+        fontWeight: FontWeight.bold,
+        color: ink,
+      ),
+    ),
+    const SizedBox(height: 8),
+    if (draft.artisanDescription.trim().isNotEmpty)
+      Text(draft.artisanDescription),
+    if (draft.voicePath != null) ...[
+      Text(
+        t(
+          'Original voice recording • not transcribed',
+          'मूल रिकॉर्डिंग • लिखी नहीं गई',
+          'मूळ रेकॉर्डिंग • लिप्यंतरण झालेले नाही',
         ),
-        TextButton(
-          onPressed: _playing
-              ? null
-              : () => _edit(() => draft.voicePath = null),
-          child: Text(
-            t('Remove from draft', 'ड्राफ्ट से हटाएँ', 'मसुद्यातून काढा'),
-          ),
+      ),
+      _voicePlayback(),
+    ],
+    if (!_hasStory)
+      Text(
+        t(
+          'No description added.',
+          'विवरण नहीं जोड़ा गया।',
+          'वर्णन जोडलेले नाही.',
         ),
-      ],
-      if (kIsWeb)
-        Text(
-          t(
-            'Browser audio is session-only.',
-            'ब्राउज़र की आवाज़ केवल इस सत्र में है।',
-            'ब्राउझरचा आवाज फक्त या सत्रात आहे.',
-          ),
-        ),
-    ]),
-  ];
+      ),
+    if (editable)
+      OutlinedButton.icon(
+        onPressed: _busy || _playing
+            ? null
+            : () {
+                setState(() {
+                  _step = 1;
+                  _reviewedRevision = null;
+                  _error = null;
+                });
+              },
+        icon: const Icon(Icons.edit_outlined),
+        label: Text(t('Edit my story', 'अपनी बात बदलें', 'माझी गोष्ट बदला')),
+      ),
+  ]);
 
   Widget _field(
     TextEditingController controller,
@@ -731,6 +908,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
         Icons.question_answer_outlined,
         warning: true,
       ),
+    _storySummary(editable: true),
     _card([
       if (draft.photos.isNotEmpty) _photo(draft.photos.first),
       const SizedBox(height: 10),
@@ -926,6 +1104,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
         ),
       ),
     ]),
+    if (_hasStory) _storySummary(),
     if (_saved)
       _notice(
         draft.demo
@@ -942,12 +1121,12 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
         Icons.check_circle_outline,
       ),
     OutlinedButton.icon(
-      onPressed: _busy
+      onPressed: _busy || _playing
           ? null
           : () {
               if (_saved) _edit(() {});
               setState(() {
-                _step = 1;
+                _step = 2;
                 _reviewedRevision = null;
               });
             },
@@ -956,10 +1135,12 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
     ),
     OutlinedButton.icon(
-      onPressed: () => _audio.speakText(
-        '${draft.name}. ${t('Price', 'कीमत', 'किंमत')} ${draft.price}. ${t('Quantity', 'मात्रा', 'संख्या')} ${draft.stock}.',
-        locale: copy.locale,
-      ),
+      onPressed: _playing
+          ? null
+          : () => _audio.speakText(
+              '${draft.name}. ${t('Price', 'कीमत', 'किंमत')} ${draft.price}. ${t('Quantity', 'मात्रा', 'संख्या')} ${draft.stock}.',
+              locale: copy.locale,
+            ),
       icon: const Icon(Icons.volume_up_outlined),
       label: Text(t('Listen to summary', 'सारांश सुनें', 'सारांश ऐका')),
       style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),

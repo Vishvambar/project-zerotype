@@ -41,6 +41,8 @@ class ListingStore {
     if (draft.revision == 0 &&
         draft.photos.isEmpty &&
         draft.voicePath == null &&
+        draft.artisanDescription.isEmpty &&
+        !draft.storyStepCompleted &&
         draft.name.isEmpty &&
         draft.material.isEmpty &&
         draft.size.isEmpty &&
