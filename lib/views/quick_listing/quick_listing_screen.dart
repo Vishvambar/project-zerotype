@@ -91,7 +91,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       await widget.store.save(draft);
       return true;
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = t(
             'Could not save on this device. Try again.',
@@ -99,6 +99,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
             'या डिव्हाइसवर जतन झाले नाही. पुन्हा प्रयत्न करा.',
           ),
         );
+      }
       return false;
     }
   }
@@ -125,7 +126,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
       final photo = await widget.store.retainPhoto(draft.id, file);
       if (mounted) _edit(() => draft.photos.add(photo));
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = t(
             'Photo could not be opened. Choose a clear image or try again.',
@@ -133,6 +134,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
             'फोटो उघडला नाही. स्पष्ट फोटो निवडा किंवा पुन्हा प्रयत्न करा.',
           ),
         );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -163,7 +165,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
         }
       }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _recording = false;
           _error = t(
@@ -172,6 +174,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
             'माइक उपलब्ध नाही. आवाजाशिवाय पुढे जा.',
           );
         });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -183,7 +186,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
     try {
       await _audio.playFile(draft.voicePath!);
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = t(
             'Recording could not be played.',
@@ -191,6 +194,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
             'रेकॉर्डिंग वाजवता आली नाही.',
           ),
         );
+      }
     } finally {
       if (mounted) setState(() => _playing = false);
     }
@@ -763,10 +767,10 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
                       draft.materialCandidates.clear();
                     });
                   },
-                  child: Text(value),
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size(48, 48),
                   ),
+                  child: Text(value),
                 ),
               )
               .toList(),
@@ -846,10 +850,10 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
                   _stock.text = '$count';
                   _edit(() => draft.stock = '$count');
                 },
-                child: Text('$count'),
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(48, 48),
                 ),
+                child: Text('$count'),
               ),
             )
             .toList(),

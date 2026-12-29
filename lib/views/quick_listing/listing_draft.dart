@@ -62,8 +62,9 @@ class ListingDraft {
     final result = <ListingIssue>[];
     if (photos.isEmpty && !demo) result.add(ListingIssue.photo);
     if (name.trim().isEmpty) result.add(ListingIssue.name);
-    if (materialCandidates.isNotEmpty)
+    if (materialCandidates.isNotEmpty) {
       result.add(ListingIssue.materialConflict);
+    }
     final p = paise(price);
     final c = paise(cost);
     if (p == null || p <= 0) result.add(ListingIssue.price);
