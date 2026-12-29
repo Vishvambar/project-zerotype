@@ -7,6 +7,11 @@ class QuickCopy {
     if (language == 'mr') return mr;
     return en;
   }
-  String get locale => language == 'hi' ? 'hi-IN' : language == 'mr' ? 'mr-IN' : 'en-IN';
+
+  String get locale => language == 'hi'
+      ? 'hi-IN'
+      : language == 'mr'
+      ? 'mr-IN'
+      : 'en-IN';
   bool get supported => const ['en', 'hi', 'mr'].contains(language);
 }

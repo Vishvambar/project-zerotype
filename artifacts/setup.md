@@ -100,3 +100,13 @@ language selection on an Android device. Orders, earnings and marketplace
 publishing are not connected in the V2 preview. Removing media from a draft
 detaches it; raw media can still remain in app-private storage. The old flow
 is accessible under Help for existing capabilities.
+
+#### Validation (29 December 2026)
+
+The draft reducer was executed with the official Dart SDK and its locked
+UUID dependency: 11 direct runtime checks passed (exact currency, Devanagari
+digits, invalid/missing values, valid/stale approvals, below-cost protection,
+zero stock, conflict correction, serialization and 20 unique draft IDs).
+The standalone reducer and harness had no Dart analyzer issues. Full Flutter
+widget tests, platform camera/mic behavior and an Android usability pass are
+separate checks; do not infer those results from reducer tests.

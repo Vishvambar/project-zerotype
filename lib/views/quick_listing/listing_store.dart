@@ -28,17 +28,25 @@ class ListingStore {
 
   List<ListingDraft> _decode(String? raw) {
     if (raw == null) return [];
-    return (jsonDecode(raw) as List<dynamic>).map(
-      (row) => ListingDraft.fromJson(Map<String, dynamic>.from(row as Map)),
-    ).toList();
+    return (jsonDecode(raw) as List<dynamic>)
+        .map(
+          (row) => ListingDraft.fromJson(Map<String, dynamic>.from(row as Map)),
+        )
+        .toList();
   }
 
   /// Serialize writes and take the snapshot before awaiting, preserving edits order.
   Future<void> save(ListingDraft draft) {
     if (draft.demo) return Future<void>.value();
-    if (draft.revision == 0 && draft.photos.isEmpty && draft.voicePath == null &&
-        draft.name.isEmpty && draft.material.isEmpty && draft.size.isEmpty &&
-        draft.cost.isEmpty && draft.price.isEmpty && draft.stock.isEmpty) {
+    if (draft.revision == 0 &&
+        draft.photos.isEmpty &&
+        draft.voicePath == null &&
+        draft.name.isEmpty &&
+        draft.material.isEmpty &&
+        draft.size.isEmpty &&
+        draft.cost.isEmpty &&
+        draft.price.isEmpty &&
+        draft.stock.isEmpty) {
       return Future<void>.value();
     }
     final snapshot = ListingDraft.fromJson(draft.toJson());
@@ -61,12 +69,17 @@ class ListingStore {
             throw StateError('Conflicting local draft revision');
           }
           if (previous.approved && !snapshot.approved) {
-            throw StateError('Approved local snapshot cannot be silently downgraded');
+            throw StateError(
+              'Approved local snapshot cannot be silently downgraded',
+            );
           }
         }
         drafts[index] = snapshot;
       }
-      if (!await prefs.setString(key, jsonEncode(drafts.map((d) => d.toJson()).toList()))) {
+      if (!await prefs.setString(
+        key,
+        jsonEncode(drafts.map((d) => d.toJson()).toList()),
+      )) {
         throw StateError('Local draft save failed');
       }
     });
@@ -88,12 +101,18 @@ class ListingStore {
       final directory = await _mediaDirectory(draftId);
       // The original bytes and extension are preserved; never overwrite another draft.
       final extension = file.name.split('.').last.toLowerCase();
-      final safeExtension = RegExp(r'^[a-z0-9]{1,8}$').hasMatch(extension) ? extension : 'image';
+      final safeExtension = RegExp(r'^[a-z0-9]{1,8}$').hasMatch(extension)
+          ? extension
+          : 'image';
       original = '${directory.path}/$id.$safeExtension';
       await file.saveTo(original);
     }
-    return ListingPhoto(id: id, thumbnail: info['thumbnail'] as String,
-      originalPath: original, small: info['small'] as bool);
+    return ListingPhoto(
+      id: id,
+      thumbnail: info['thumbnail'] as String,
+      originalPath: original,
+      small: info['small'] as bool,
+    );
   }
 
   /// Copy a native temporary recording into app-owned storage. Browser clips are session-only.
@@ -120,10 +139,18 @@ Map<String, Object>? _thumbnail(Uint8List bytes) {
   final decoded = img.decodeImage(bytes);
   if (decoded == null) return null;
   final small = decoded.width < 400 || decoded.height < 400;
-  final longest = decoded.width > decoded.height ? decoded.width : decoded.height;
+  final longest = decoded.width > decoded.height
+      ? decoded.width
+      : decoded.height;
   final preview = longest > 400
-      ? img.copyResize(decoded, width: decoded.width >= decoded.height ? 400 : null,
-          height: decoded.height > decoded.width ? 400 : null)
+      ? img.copyResize(
+          decoded,
+          width: decoded.width >= decoded.height ? 400 : null,
+          height: decoded.height > decoded.width ? 400 : null,
+        )
       : decoded;
-  return {'thumbnail': base64Encode(img.encodeJpg(preview, quality: 65)), 'small': small};
+  return {
+    'thumbnail': base64Encode(img.encodeJpg(preview, quality: 65)),
+    'small': small,
+  };
 }

@@ -5,8 +5,7 @@ import 'package:uuid/uuid.dart';
 
 /// Local-only draft. Missing values stay missing; no model or market data is invented.
 class ListingDraft {
-  ListingDraft({String? id, this.demo = false})
-      : id = id ?? const Uuid().v4();
+  ListingDraft({String? id, this.demo = false}) : id = id ?? const Uuid().v4();
 
   final String id;
   final bool demo;
@@ -31,7 +30,9 @@ class ListingDraft {
     if (!RegExp(r'^\d{1,8}(\.\d{1,2})?$').hasMatch(value)) return null;
     final parts = value.split('.');
     final whole = int.parse(parts.first);
-    final fractional = parts.length == 2 ? int.parse(parts.last.padRight(2, '0')) : 0;
+    final fractional = parts.length == 2
+        ? int.parse(parts.last.padRight(2, '0'))
+        : 0;
     return whole * 100 + fractional;
   }
 
@@ -61,7 +62,8 @@ class ListingDraft {
     final result = <ListingIssue>[];
     if (photos.isEmpty && !demo) result.add(ListingIssue.photo);
     if (name.trim().isEmpty) result.add(ListingIssue.name);
-    if (materialCandidates.isNotEmpty) result.add(ListingIssue.materialConflict);
+    if (materialCandidates.isNotEmpty)
+      result.add(ListingIssue.materialConflict);
     final p = paise(price);
     final c = paise(cost);
     if (p == null || p <= 0) result.add(ListingIssue.price);
@@ -83,23 +85,38 @@ class ListingDraft {
   }
 
   Map<String, dynamic> toJson() => {
-    'id': id, 'demo': demo, 'photos': photos.map((p) => p.toJson()).toList(),
-    'voicePath': voicePath, 'name': name, 'material': material, 'size': size,
+    'id': id,
+    'demo': demo,
+    'photos': photos.map((p) => p.toJson()).toList(),
+    'voicePath': voicePath,
+    'name': name,
+    'material': material,
+    'size': size,
     'materialCandidates': List<String>.from(materialCandidates),
-    'price': price, 'cost': cost, 'stock': stock, 'revision': revision,
+    'price': price,
+    'cost': cost,
+    'stock': stock,
+    'revision': revision,
     'approvedRevision': approvedRevision,
   };
 
   /// Restore the same ID and version; never convert a pending draft into an approval.
   factory ListingDraft.fromJson(Map<String, dynamic> json) {
-    final draft = ListingDraft(id: json['id'] as String, demo: json['demo'] == true);
-    draft.photos.addAll((json['photos'] as List<dynamic>? ?? []).map(
-      (p) => ListingPhoto.fromJson(Map<String, dynamic>.from(p as Map)),
-    ));
+    final draft = ListingDraft(
+      id: json['id'] as String,
+      demo: json['demo'] == true,
+    );
+    draft.photos.addAll(
+      (json['photos'] as List<dynamic>? ?? []).map(
+        (p) => ListingPhoto.fromJson(Map<String, dynamic>.from(p as Map)),
+      ),
+    );
     draft.voicePath = json['voicePath'] as String?;
     draft.name = json['name'] as String? ?? '';
     draft.material = json['material'] as String? ?? '';
-    draft.materialCandidates.addAll((json['materialCandidates'] as List<dynamic>? ?? []).cast<String>());
+    draft.materialCandidates.addAll(
+      (json['materialCandidates'] as List<dynamic>? ?? []).cast<String>(),
+    );
     draft.size = json['size'] as String? ?? '';
     draft.price = json['price'] as String? ?? '';
     draft.cost = json['cost'] as String? ?? '';
@@ -110,11 +127,25 @@ class ListingDraft {
   }
 }
 
-enum ListingIssue { photo, name, materialConflict, price, cost, belowCost, stock, zeroStock }
+enum ListingIssue {
+  photo,
+  name,
+  materialConflict,
+  price,
+  cost,
+  belowCost,
+  stock,
+  zeroStock,
+}
 
 /// Original media stays local; a bounded thumbnail is persisted for review.
 class ListingPhoto {
-  const ListingPhoto({required this.id, required this.thumbnail, this.originalPath, this.small = false});
+  const ListingPhoto({
+    required this.id,
+    required this.thumbnail,
+    this.originalPath,
+    this.small = false,
+  });
   final String id;
   final String thumbnail;
   final String? originalPath;
@@ -122,10 +153,15 @@ class ListingPhoto {
 
   Uint8List get bytes => base64Decode(thumbnail);
   Map<String, dynamic> toJson() => {
-    'id': id, 'thumbnail': thumbnail, 'originalPath': originalPath, 'small': small,
+    'id': id,
+    'thumbnail': thumbnail,
+    'originalPath': originalPath,
+    'small': small,
   };
   factory ListingPhoto.fromJson(Map<String, dynamic> json) => ListingPhoto(
-    id: json['id'] as String, thumbnail: json['thumbnail'] as String,
-    originalPath: json['originalPath'] as String?, small: json['small'] == true,
+    id: json['id'] as String,
+    thumbnail: json['thumbnail'] as String,
+    originalPath: json['originalPath'] as String?,
+    small: json['small'] == true,
   );
 }

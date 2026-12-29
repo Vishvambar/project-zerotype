@@ -23,7 +23,15 @@ void main() {
     expect(draft.name, isEmpty);
     expect(draft.price, isEmpty);
     expect(draft.stock, isEmpty);
-    expect(draft.issues, containsAll([ListingIssue.photo, ListingIssue.name, ListingIssue.price, ListingIssue.stock]));
+    expect(
+      draft.issues,
+      containsAll([
+        ListingIssue.photo,
+        ListingIssue.name,
+        ListingIssue.price,
+        ListingIssue.stock,
+      ]),
+    );
   });
 
   test('valid draft approval is bound to the reviewed revision', () {
@@ -38,18 +46,29 @@ void main() {
     expect(draft.approve(draft.revision), isTrue);
   });
 
-  test('below cost and zero stock block local approval, not draft serialization', () {
-    final draft = completeDraft()..price = '200'..stock = '0';
-    expect(draft.issues, containsAll([ListingIssue.belowCost, ListingIssue.zeroStock]));
-    expect(draft.approve(draft.revision), isFalse);
-    final restored = ListingDraft.fromJson(draft.toJson());
-    expect(restored.id, draft.id);
-    expect(restored.stock, '0');
-    expect(restored.approved, isFalse);
-  });
+  test(
+    'below cost and zero stock block local approval, not draft serialization',
+    () {
+      final draft = completeDraft()
+        ..price = '200'
+        ..stock = '0';
+      expect(
+        draft.issues,
+        containsAll([ListingIssue.belowCost, ListingIssue.zeroStock]),
+      );
+      expect(draft.approve(draft.revision), isFalse);
+      final restored = ListingDraft.fromJson(draft.toJson());
+      expect(restored.id, draft.id);
+      expect(restored.stock, '0');
+      expect(restored.approved, isFalse);
+    },
+  );
 
   test('unknown material, size and cost are optional, no assumption made', () {
-    final draft = completeDraft()..material = ''..size = ''..cost = '';
+    final draft = completeDraft()
+      ..material = ''
+      ..size = ''
+      ..cost = '';
     expect(draft.issues, isEmpty);
     expect(draft.approve(draft.revision), isTrue);
   });

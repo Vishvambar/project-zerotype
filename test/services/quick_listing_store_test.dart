@@ -6,19 +6,22 @@ import 'package:project_zerotype/views/quick_listing/listing_store.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test('queued local edits are saved in order and keep same identifier', () async {
-    final store = ListingStore(namespace: 'one');
-    final draft = ListingDraft()..name = 'Original';
-    final first = store.save(draft);
-    draft.name = 'Corrected';
-    draft.changed();
-    final second = store.save(draft);
-    await Future.wait([first, second]);
-    final restored = await ListingStore(namespace: 'one').load();
-    expect(restored.single.name, 'Corrected');
-    expect(restored.single.id, draft.id);
-    expect(restored.single.revision, 1);
-  });
+  test(
+    'queued local edits are saved in order and keep same identifier',
+    () async {
+      final store = ListingStore(namespace: 'one');
+      final draft = ListingDraft()..name = 'Original';
+      final first = store.save(draft);
+      draft.name = 'Corrected';
+      draft.changed();
+      final second = store.save(draft);
+      await Future.wait([first, second]);
+      final restored = await ListingStore(namespace: 'one').load();
+      expect(restored.single.name, 'Corrected');
+      expect(restored.single.id, draft.id);
+      expect(restored.single.revision, 1);
+    },
+  );
 
   test('different local namespaces are not mixed', () async {
     await ListingStore(namespace: 'one').save(ListingDraft()..name = 'One');
