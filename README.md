@@ -1,5 +1,11 @@
 # BazaarSetu (Project ZeroType)
 
+> **Frontend V2 branch:** The original guided listing UI is preserved on the
+> original `main` branches (baseline `6bbe83d`), not in this application.
+> This branch uses the standalone local-first Capture → Review → Confirm
+> workflow. AI, live marketplace, payments and backend integration are not yet
+> connected. The older backend descriptions below are reference material only.
+
 > **From a simple photo and voice note to a live ONDC storefront.**  
 > **बस फोटो खींचो, बोल कर बताओ, और अपने उत्पाद को ऑनलाइन बेचने के लिए तैयार करो।**
 
@@ -7,7 +13,15 @@ BazaarSetu is a voice-first, zero-typing mobile cataloging engine built to onboa
 
 ---
 
-## Repository Architecture
+## Current V2 workflow
+
+Home → Capture (photo + optional voice) → Review → Confirm local save.
+Products shows saved local drafts. Orders and Earnings are clearly marked
+as not connected. Language selection and a local seller profile remain.
+No Help entry, legacy route, mandatory interview or publishing path remains.
+The original application is available on both main branches.
+
+## Repository Architecture (original main reference)
 
 This monorepo houses three coordinated components:
 
@@ -20,7 +34,7 @@ This monorepo houses three coordinated components:
 
 ---
 
-## Core Workflow: Strict Modality Partitioning
+## Original main workflow (historical reference)
 
 1. **Language Onboarding (23 Languages)**: Artisans choose **Single Language** or **Bilingual (2 languages)** across all 22 Scheduled Indian Languages + English (powered by Bhashini NMT and Device Neural TTS).
 2. **Open-Ended Multi-Angle Capture**: Unlimited camera/gallery capture with downscaled isolate blur and low-light checks, plus automatic hardware torch turn-off.
@@ -36,11 +50,11 @@ This monorepo houses three coordinated components:
 ## Quick Start
 
 ### 1. Environment Configuration
-Copy `.env.example` to `.env` in the repository root and configure your keys:
+Copy `.env.example` to `.env` for Flutter’s asset bundle. The standalone preview does not load credentials:
 ```bash
 cp .env.example .env
 ```
-Key variables: `BPP_BACKEND_URL`, `KAGGLE_URL` (optional), `QWEN_API_KEY` (Groq Whisper + Qwen), and `BHASHINI_*` (NMT translation).
+For the preserved backend/reference configuration only, key variables: `BPP_BACKEND_URL`, `KAGGLE_URL` (optional), `QWEN_API_KEY` (Groq Whisper + Qwen), and `BHASHINI_*` (NMT translation).
 
 ### 2. Run the Flutter App
 ```bash

@@ -1,5 +1,11 @@
 # BazaarSetu: Voice Pipeline Architecture (Project ZeroType)
 
+> **Frontend V2 branch:** The original guided listing UI is preserved on the
+> original `main` branches (baseline `6bbe83d`), not in this application.
+> This branch uses the standalone local-first Capture → Review → Confirm
+> workflow. AI, live marketplace, payments and backend integration are not yet
+> connected. The older backend descriptions below are reference material only.
+
 This document details the voice-to-catalog pipeline in **BazaarSetu** (Project ZeroType). It specifies how open-ended spoken artisan narratives across 23 supported languages are transcribed, structured by **Qwen** into ONDC Beckn catalog schemas, translated via **Bhashini NMT**, and read back via Device Neural TTS.
 
 ---

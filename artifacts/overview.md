@@ -1,5 +1,11 @@
 # BazaarSetu (Project ZeroType) — Overview
 
+> **Frontend V2 branch:** The original guided listing UI is preserved on the
+> original `main` branches (baseline `6bbe83d`), not in this application.
+> This branch uses the standalone local-first Capture → Review → Confirm
+> workflow. AI, live marketplace, payments and backend integration are not yet
+> connected. The older backend descriptions below are reference material only.
+
 **BazaarSetu** (बाज़ारसेतु) is a voice-first, zero-typing mobile cataloging application that helps Indian artisans, weavers, and local sellers create ONDC-ready product listings using only their phone camera, spoken descriptions, and tactile touch controls.
 
 ---
@@ -28,8 +34,8 @@ optional voice, review seller-entered fields and price/quantity, then explicitly
 confirm an exact revision. The new preview keeps drafts separate from the legacy
 catalogue. It does not invoke AI services, publish to ONDC, calculate fees or
 fabricate missing attributes. Orders and earnings identify the missing integration.
-The existing catalogue and guided flow are still reachable via Help → Open
-existing catalogue (legacy). The preview has English, Hindi and Marathi labels;
+The old catalogue and guided listing screens and Help entry point have been
+removed. Seller profiles save locally without calling the BPP. The preview has English, Hindi and Marathi labels;
 other languages use an explicit English fallback. Native media stays in app
 storage; browser drafts retain bounded review thumbnails only, not original
 images or voice across sessions. Devices with a shared profile do not have

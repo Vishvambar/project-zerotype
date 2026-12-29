@@ -101,7 +101,7 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
     if (!mounted) return;
 
     if (widget.isInitialSetup) {
-      Navigator.of(context).pushReplacementNamed(AppRoutes.explore);
+      Navigator.of(context).pushReplacementNamed(AppRoutes.home);
     } else {
       Navigator.of(context).pop();
     }

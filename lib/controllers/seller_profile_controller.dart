@@ -9,7 +9,7 @@ import '../services/storage_service.dart';
 /// backend (`sellers` table) when the endpoint is reachable.
 class SellerProfileController extends ChangeNotifier {
   final StorageService _storageService;
-  final ApiService _apiService;
+  final ApiService? _apiService;
 
   SellerProfile _profile = const SellerProfile();
   bool _isLoaded = false;
@@ -19,7 +19,7 @@ class SellerProfileController extends ChangeNotifier {
 
   SellerProfileController({
     required this._storageService,
-    required this._apiService,
+    this._apiService,
     bool autoLoad = true,
   }) {
     if (autoLoad) {
@@ -91,7 +91,8 @@ class SellerProfileController extends ChangeNotifier {
       _profile = normalized;
 
       try {
-        _isSyncedToBackend = await _apiService.upsertSellerProfile(normalized);
+        _isSyncedToBackend =
+            await _apiService?.upsertSellerProfile(normalized) ?? false;
       } catch (e) {
         debugPrint('[SellerProfileController] backend sync skipped: $e');
         _isSyncedToBackend = false;

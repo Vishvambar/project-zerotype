@@ -10,7 +10,7 @@ import 'listing_store.dart';
 import 'quick_listing_copy.dart';
 import 'quick_listing_screen.dart';
 
-/// Local-first artisan workspace. Live operations remain in the existing app.
+/// Standalone local-first artisan workspace; live operations are not connected.
 class QuickListingHome extends StatefulWidget {
   const QuickListingHome({super.key, this.store});
   final ListingStore? store;
@@ -78,72 +78,6 @@ class _QuickListingHomeState extends State<QuickListingHome> {
     await _open(demo);
   }
 
-  void _help() {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      backgroundColor: cream,
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  t('How it works', 'कैसे काम करता है', 'कसे काम करते'),
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: ink,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  t(
-                    '1. Take a photo and optionally record your voice.\n2. Check the details, enter your price and quantity.\n3. Confirm and save the local draft.',
-                    '1. फोटो लें और चाहें तो आवाज़ रिकॉर्ड करें।\n2. जानकारी, कीमत और मात्रा जाँचें।\n3. पुष्टि करके सहेजें।',
-                    '1. फोटो घ्या आणि हवे असल्यास आवाज रेकॉर्ड करा.\n2. माहिती, किंमत व संख्या तपासा.\n3. पुष्टी करून जतन करा.',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  t(
-                    'This preview does not call AI, submit to ONDC, calculate fees, or transfer money. Drafts stay on this device.',
-                    'यह संस्करण AI, ONDC या भुगतान से जुड़ा नहीं है। ड्राफ्ट इस डिवाइस पर रहते हैं।',
-                    'ही आवृत्ती AI, ONDC किंवा पेमेंटशी जोडलेली नाही. मसुदे या डिव्हाइसवर राहतात.',
-                  ),
-                ),
-                const SizedBox(height: 14),
-                OutlinedButton.icon(
-                  onPressed: () {
-                    Navigator.pop(context);
-                    Navigator.of(this.context)
-                        .pushNamed(AppRoutes.legacyExplore);
-                  },
-                  icon: const Icon(Icons.inventory_2_outlined),
-                  label: Text(
-                    t(
-                      'Open existing catalogue (legacy)',
-                      'पुरानी कैटलॉग खोलें',
-                      'जुना कॅटलॉग उघडा',
-                    ),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: Text(t('Close', 'बंद करें', 'बंद करा')),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final labels = [
@@ -178,11 +112,6 @@ class _QuickListingHomeState extends State<QuickListingHome> {
             icon: const Icon(Icons.account_circle_outlined),
             onPressed: () =>
                 Navigator.of(context).pushNamed(AppRoutes.sellerProfile),
-          ),
-          IconButton(
-            tooltip: t('Help', 'मदद', 'मदत'),
-            icon: const Icon(Icons.help_outline),
-            onPressed: _help,
           ),
         ],
       ),
@@ -510,17 +439,6 @@ class _QuickListingHomeState extends State<QuickListingHome> {
         Icon(icon, size: 46, color: teal),
         const SizedBox(height: 14),
         _header(title, detail),
-        const SizedBox(height: 14),
-        OutlinedButton(
-          onPressed: _help,
-          child: Text(
-            t(
-              'About this preview',
-              'इस संस्करण के बारे में',
-              'या आवृत्तीबद्दल',
-            ),
-          ),
-        ),
       ],
     ),
   );

@@ -2,11 +2,6 @@ class AppRoutes {
   AppRoutes._();
 
   static const String languageSelection = '/language-selection';
-  static const String explore = '/';
-  static const String legacyExplore = '/legacy-explore';
-  static const String capture = '/capture';
-  static const String voice = '/voice';
-  static const String processing = '/processing';
-  static const String catalog = '/catalog';
+  static const String home = '/';
   static const String sellerProfile = '/seller-profile';
 }

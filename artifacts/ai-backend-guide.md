@@ -1,5 +1,11 @@
 # BazaarSetu AI Backend (`ai_backend/`) — Kaggle Setup & Operations Guide
 
+> **Frontend V2 branch:** The original guided listing UI is preserved on the
+> original `main` branches (baseline `6bbe83d`), not in this application.
+> This branch uses the standalone local-first Capture → Review → Confirm
+> workflow. AI, live marketplace, payments and backend integration are not yet
+> connected. The older backend descriptions below are reference material only.
+
 This guide explains how to run the **AI Backend** ([`ai_backend/`](file:///home/ammar/Programs/project-zerotype/ai_backend)) on **Kaggle (`GPU T4 x 2`)** and connect it to the BazaarSetu Flutter app.
 
 ---

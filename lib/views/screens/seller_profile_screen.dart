@@ -7,7 +7,7 @@ import '../../controllers/seller_profile_controller.dart';
 import '../../models/seller_profile.dart';
 import '../widgets/bilingual_text.dart';
 
-/// Artisan seller profile and KYC onboarding screen matching the `sellers`
+/// Local artisan seller profile matching the `sellers`
 /// table schema (`seller_id`, `name`, `phone`, `cluster_name`, `state`,
 /// `upi_vpa`).
 class SellerProfileScreen extends StatefulWidget {
@@ -80,7 +80,7 @@ class _SellerProfileScreenState extends State<SellerProfileScreen> {
     super.dispose();
   }
 
-  /// Validates and saves the artisan profile locally and attempts backend sync.
+  /// Validates and saves the artisan profile on this device.
   Future<void> _handleSave() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
@@ -106,12 +106,12 @@ class _SellerProfileScreenState extends State<SellerProfileScreen> {
               : AppColors.primaryTeal,
           content: Text(
             ctrl.isSyncedToBackend
-                ? AppStrings.pair(
+                ? AppStrings.pairRead(
                     context,
                     en: 'Profile saved and synced to ONDC seller store.',
                     hi: 'प्रोफ़ाइल सहेजी गई और सिंक हो गई।',
                   )
-                : AppStrings.pair(
+                : AppStrings.pairRead(
                     context,
                     en: 'Profile saved locally. Used on your next listing.',
                     hi: 'प्रोफ़ाइल फोन में सहेजी गई। अगली लिस्टिंग में उपयोग होगी।',
@@ -125,7 +125,7 @@ class _SellerProfileScreenState extends State<SellerProfileScreen> {
         SnackBar(
           backgroundColor: AppColors.alertRed,
           content: Text(
-            AppStrings.pair(
+            AppStrings.pairRead(
               context,
               en: 'Could not save profile. Please try again.',
               hi: 'प्रोफ़ाइल सहेजी नहीं जा सकी। कृपया पुनः प्रयास करें।',
@@ -216,8 +216,8 @@ class _SellerProfileScreenState extends State<SellerProfileScreen> {
                 const SizedBox(height: 14),
                 _buildTextField(
                   controller: _upiController,
-                  labelEn: 'UPI ID (for direct payouts)',
-                  labelHi: 'UPI आईडी (सीधे भुगतान के लिए)',
+                  labelEn: 'UPI ID (optional; payouts not connected)',
+                  labelHi: 'UPI आईडी (वैकल्पिक; भुगतान नहीं जुड़े हैं)',
                   hint: 'e.g. artisan@upi',
                   icon: Icons.account_balance_wallet_outlined,
                   validator: (value) {

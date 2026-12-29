@@ -1,5 +1,11 @@
 # Setup & Deployment Guide — BazaarSetu
 
+> **Frontend V2 branch:** The original guided listing UI is preserved on the
+> original `main` branches (baseline `6bbe83d`), not in this application.
+> This branch uses the standalone local-first Capture → Review → Confirm
+> workflow. AI, live marketplace, payments and backend integration are not yet
+> connected. The older backend descriptions below are reference material only.
+
 This guide covers local development setup and test execution across all three parts of the repository: the Flutter mobile app, `beckn_backend/`, and `ai_backend/`.
 
 ---
@@ -88,7 +94,9 @@ PYTHONPATH=. pytest eval/test_product_master_security.py eval/test_system2_engin
 
 ### Quick listing frontend preview
 
-The feature branch starts on the new local-first home after language selection.
+The feature branch starts on the standalone local-first home after language selection.
+Copy .env.example to .env only to satisfy the bundled asset requirement;
+this preview does not load credentials or require any live backend.
 Run the existing Flutter setup, then use Start listing or Try a sample first.
 The sample is explicitly fictional and cannot enter the user's draft list.
 No new API credentials are required. To test the new feature in isolation:
@@ -98,8 +106,7 @@ flutter test test/models/quick_listing_draft_test.dart test/services/quick_listi
 Test real camera/gallery, microphone permissions, local draft restart and
 language selection on an Android device. Orders, earnings and marketplace
 publishing are not connected in the V2 preview. Removing media from a draft
-detaches it; raw media can still remain in app-private storage. The old flow
-is accessible under Help for existing capabilities.
+detaches it; raw media can still remain in app-private storage. The old flow and Help entry point have been removed; both main branches retain it.
 
 #### Validation (29 December 2026)
 

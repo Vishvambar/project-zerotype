@@ -36,6 +36,22 @@ void main() {
       expect(restored.isComplete, isTrue);
     });
 
+    test('standalone profile saves without an API client', () async {
+      final ctrl = SellerProfileController(
+        storageService: StorageService(),
+        autoLoad: false,
+      );
+      addTearDown(ctrl.dispose);
+      final saved = await ctrl.saveProfile(
+        const SellerProfile(name: 'Local artisan', clusterName: 'Village'),
+      );
+      expect(saved, isTrue);
+      expect(ctrl.isSyncedToBackend, isFalse);
+      final restored = await StorageService().loadSellerProfile();
+      expect(restored?.name, 'Local artisan');
+      expect(restored?.sellerId, ctrl.profile.sellerId);
+    });
+
     test('SellerProfileController persists locally and assigns stable ID', () async {
       final ctrl = SellerProfileController(
         storageService: StorageService(),

@@ -3,19 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:project_zerotype/app.dart';
-import 'package:project_zerotype/controllers/capture_controller.dart';
-import 'package:project_zerotype/controllers/catalog_controller.dart';
 import 'package:project_zerotype/controllers/language_controller.dart';
-import 'package:project_zerotype/controllers/pricing_controller.dart';
-import 'package:project_zerotype/controllers/voice_controller.dart';
-import 'package:project_zerotype/models/catalog_item.dart';
-import 'package:project_zerotype/models/craft_attributes.dart';
-import 'package:project_zerotype/models/pricing_corridor.dart';
-import 'package:project_zerotype/services/api_service.dart';
-import 'package:project_zerotype/services/audio_service.dart';
-import 'package:project_zerotype/services/image_service.dart';
+import 'package:project_zerotype/controllers/seller_profile_controller.dart';
 import 'package:project_zerotype/services/storage_service.dart';
-import 'package:project_zerotype/views/screens/catalog_screen.dart';
 import 'package:project_zerotype/views/widgets/bilingual_text.dart';
 
 void main() {
@@ -25,32 +15,12 @@ void main() {
       'bazaarsetu_language_setup_done': true,
     });
 
-    final imageService = ImageService();
-    final audioService = AudioService();
-    final storageService = StorageService();
-    final apiService = ApiService();
     final languageCtrl = LanguageController();
     await languageCtrl.loadLanguagePreference();
 
     await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider.value(value: languageCtrl),
-          ChangeNotifierProvider(
-            create: (_) => CaptureController(imageService: imageService),
-          ),
-          ChangeNotifierProvider(
-            create: (_) => VoiceController(audioService: audioService),
-          ),
-          ChangeNotifierProvider(
-            create: (_) => CatalogController(
-              apiService: apiService,
-              audioService: audioService,
-              storageService: storageService,
-            ),
-          ),
-          ChangeNotifierProvider(create: (_) => PricingController()),
-        ],
+      ChangeNotifierProvider.value(
+        value: languageCtrl,
         child: const BazaarSetuApp(),
       ),
     );
@@ -70,32 +40,12 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({});
 
-    final imageService = ImageService();
-    final audioService = AudioService();
-    final storageService = StorageService();
-    final apiService = ApiService();
     final languageCtrl = LanguageController();
     await languageCtrl.loadLanguagePreference();
 
     await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider.value(value: languageCtrl),
-          ChangeNotifierProvider(
-            create: (_) => CaptureController(imageService: imageService),
-          ),
-          ChangeNotifierProvider(
-            create: (_) => VoiceController(audioService: audioService),
-          ),
-          ChangeNotifierProvider(
-            create: (_) => CatalogController(
-              apiService: apiService,
-              audioService: audioService,
-              storageService: storageService,
-            ),
-          ),
-          ChangeNotifierProvider(create: (_) => PricingController()),
-        ],
+      ChangeNotifierProvider.value(
+        value: languageCtrl,
         child: const BazaarSetuApp(),
       ),
     );
@@ -150,72 +100,63 @@ void main() {
     expect(find.text('மண் பானை'), findsOneWidget);
   });
 
-  testWidgets('CatalogScreen shows Crafting Time and hides edit controls when published', (
-    WidgetTester tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({
-      'bazaarsetu_user_language': 'en',
-      'bazaarsetu_language_setup_done': true,
-    });
+  testWidgets('only the new workflow routes are registered', (tester) async {
+    SharedPreferences.setMockInitialValues({});
     final languageCtrl = LanguageController(autoLoad: false);
     await languageCtrl.setLanguagePreferences(
       mode: LanguageDisplayMode.single,
       primaryCode: 'en',
     );
-    final catalogCtrl = CatalogController(
-      apiService: MockApiService(),
-      audioService: AudioService(),
-      storageService: StorageService(),
-    );
-    addTearDown(catalogCtrl.dispose);
 
-    final draftItem = CatalogItem(
-      id: 'craft_test_1',
-      createdAt: DateTime(2026, 11, 27),
-      status: CatalogStatus.draft,
-      titleEn: 'Clay Vase',
-      titleHi: 'मिट्टी का फूलदान',
-      descriptionEn: 'Handcrafted terracotta vase.',
-      descriptionHi: 'हस्तनिर्मित टेराकोटा फूलदान।',
-      craftAttributes: const CraftAttributes(
-        category: 'Pottery',
-        materials: ['Clay'],
-        laborDays: 2,
-      ),
-      pricing: PricingCorridor.compute(
-        rawMaterialCost: 100,
-        laborDays: 2,
-        sellerProposedPrice: 350,
-      ),
+    final profileCtrl = SellerProfileController(
+      storageService: StorageService(),
+      autoLoad: false,
     );
-    catalogCtrl.setItem(draftItem);
+    addTearDown(profileCtrl.dispose);
+    await profileCtrl.loadProfile();
 
     await tester.pumpWidget(
       MultiProvider(
         providers: [
           ChangeNotifierProvider.value(value: languageCtrl),
-          ChangeNotifierProvider.value(value: catalogCtrl),
-          ChangeNotifierProvider(create: (_) => PricingController()),
+          ChangeNotifierProvider.value(value: profileCtrl),
         ],
-        child: const MaterialApp(home: CatalogScreen()),
+        child: const BazaarSetuApp(),
       ),
     );
-    await tester.pump();
+    await tester.pumpAndSettle();
 
-    // Draft renders Voice Edit button, edit pencil, Manual Edit, and Crafting Time spec
-    expect(find.text('Voice Edit'), findsOneWidget);
-    expect(find.byTooltip('Edit by voice or values'), findsOneWidget);
-    expect(find.byTooltip('Manual Edit'), findsOneWidget);
-    expect(find.text('Crafting Time'), findsOneWidget);
-    expect(find.text('2 days'), findsOneWidget);
-
-    // Once published, Voice Edit / Manual Edit / edit pencil are hidden
-    catalogCtrl.setItem(draftItem.copyWith(status: CatalogStatus.published));
-    await tester.pump();
-
-    expect(find.text('Voice Edit'), findsNothing);
-    expect(find.byTooltip('Edit by voice or values'), findsNothing);
-    expect(find.byTooltip('Manual Edit'), findsNothing);
-    expect(find.byIcon(Icons.mic_rounded), findsNothing);
+    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(
+      app.routes.keys,
+      unorderedEquals(['/', '/language-selection', '/seller-profile']),
+    );
+    expect(find.byTooltip('Help'), findsNothing);
+    expect(find.text('Start listing'), findsOneWidget);
+    await tester.tap(
+      find.byWidgetPredicate(
+        (widget) => widget is NavigationDestination && widget.label == 'Products',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Open existing catalogue (legacy)'), findsNothing);
+    await tester.tap(
+      find.byWidgetPredicate(
+        (widget) => widget is NavigationDestination && widget.label == 'Orders',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('About this preview'), findsNothing);
+    await tester.tap(
+      find.byWidgetPredicate(
+        (widget) => widget is NavigationDestination && widget.label == 'Earnings',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('About this preview'), findsNothing);
+    await tester.tap(find.byTooltip('Profile'));
+    await tester.pumpAndSettle();
+    expect(find.text('Artisan Seller Profile'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

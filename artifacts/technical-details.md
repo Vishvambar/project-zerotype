@@ -1,5 +1,11 @@
 # Project ZeroType: BazaarSetu Technical Specification
 
+> **Frontend V2 branch:** The original guided listing UI is preserved on the
+> original `main` branches (baseline `6bbe83d`), not in this application.
+> This branch uses the standalone local-first Capture → Review → Confirm
+> workflow. AI, live marketplace, payments and backend integration are not yet
+> connected. The older backend descriptions below are reference material only.
+
 > **Project Name:** Project ZeroType  
 > **Brand Name:** BazaarSetu / बाज़ारसेतु  
 > **Target Network:** Open Network for Digital Commerce (ONDC) v1.2.0 (`ONDC:RET12` / `ONDC:RET16` / `ONDC:RET10`)  
