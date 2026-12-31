@@ -158,7 +158,7 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
  await assert.rejects(simReserve(),/SIMULATOR_DISABLED/);
  const auditSql=await readFile(new URL('../ops/recovery_audit.sql',import.meta.url),'utf8');
  const audit=(await setup.query(auditSql)).rows[0];
- assert.equal(audit.metadata_integrity_pass,true);
+ assert.equal(audit.metadata_integrity_pass,true,JSON.stringify(audit));
  assert.equal(audit.reservation_mismatches,0);
 
 

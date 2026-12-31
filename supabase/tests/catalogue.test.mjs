@@ -502,6 +502,12 @@ test('trusted receipt import uses Auth actor, exact response hash and safe proje
  const saved=await value(db,"SELECT receipt_json::jsonb AS value FROM bzs_private.commerce_products WHERE catalog_id='new-pot'");
  assert.equal(saved.private_story,undefined);
  assert.equal(saved.studio_sha256,'a'.repeat(64));
+ const auditSql=await readFile(new URL('../ops/recovery_audit.sql',import.meta.url),'utf8');
+ const audit=(await db.query(auditSql)).rows[0];
+ // Raw upstream receipt includes private_story; redacted projection must
+ // not be hashed as if it were the exact original response.
+ assert.equal(audit.raw_receipt_binding_mismatches,0);
+ assert.equal(audit.metadata_integrity_pass,true);
 });
 
 test('trusted admission is durable, per-seller and global quota, minimal audit; direct phone denied',async t=>{
@@ -725,7 +731,7 @@ test('read-only recovery audit detects metadata loss, invalid receipt, orphan an
  INSERT INTO bzs_private.intake_sessions(session_id,seller_id,notice_version,language,story_text,manifest,phase) VALUES ('fixture-archive','s1','artisan-intake-v2-storage','mr','','[]','ARCHIVED');
  INSERT INTO bzs_private.intake_objects(session_id,slot,kind,sha256,bytes,suffix,object_key) VALUES ('fixture-archive',0,'photos',repeat('a',64),20,'.jpg','fixture-raw-missing');
  INSERT INTO storage.objects(bucket_id,name) VALUES ('bzs-prepared','orphan-prepared');`);
- const broken=await audit();assert.equal(broken.metadata_integrity_pass,false);assert.equal(broken.reservation_mismatches,1);assert.equal(broken.raw_receipt_hash_mismatches,1);assert.equal(broken.missing_archived_raw_metadata,1);assert.equal(broken.orphan_storage_metadata,1);
+ const broken=await audit();assert.equal(broken.metadata_integrity_pass,false);assert.equal(broken.reservation_mismatches,1);assert.equal(broken.raw_receipt_binding_mismatches,1);assert.equal(broken.missing_archived_raw_metadata,1);assert.equal(broken.orphan_storage_metadata,1);
  assert.deepEqual(await audit(),broken); // strictly read-only and stable
  // A database restore can preserve journal/asset metadata after the object
  // bytes and even Storage metadata have disappeared.

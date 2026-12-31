@@ -141,7 +141,7 @@ retention/withdrawal path and actual device testing remain release gates.
 Operator-only secrets needed later in the Edge Function environment:
 `BZS_AI_ORIGIN` (trusted current Kaggle test tunnel origin),
 `BZS_AI_DELEGATION_PKCS8_BASE64`, `BZS_AI_DELEGATION_KEY_ID`, and
-`BZS_SUPABASE_SECRET_KEY` (or provider-injected service-role key).
+Optionally `BZS_SUPABASE_SECRET_KEY` only if an explicit server-side override is required. The normal hosted deployment reads the provider-managed named default publishable and secret keys from the injected JSON dictionaries (legacy single-key environment remains supported). See [official Supabase environment variables](https://supabase.com/docs/guides/functions/secrets). Do not copy the automatically injected private key into chat or Git.
 The corresponding public PEM/key ID goes only to the delegated AI server.
 Use a dedicated generated key pair, never paste private keys into chat,
 GitHub, mobile build flags or test fixtures. The new private AI branch
