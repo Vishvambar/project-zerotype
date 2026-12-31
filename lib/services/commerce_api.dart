@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
+import 'listing_endpoint.dart';
+
 /// A safe, user-facing service error. Never expose arbitrary server text.
 class CommerceApiException implements Exception {
   const CommerceApiException(this.code);
@@ -12,9 +14,14 @@ class CommerceApiException implements Exception {
 
 /// Auth provider must bind a refreshed token to its verified seller identity.
 class CommerceCredential {
-  const CommerceCredential(this.sellerScope, this.bearerToken);
+  const CommerceCredential(
+    this.sellerScope,
+    this.bearerToken, {
+    this.publishableKey,
+  });
   final String sellerScope;
   final String bearerToken;
+  final String? publishableKey;
 }
 
 /// This session belongs to an authenticated seller, not the private AI intake
@@ -90,15 +97,25 @@ class CommerceApi {
       ..followRedirects = false
       ..headers['Authorization'] = 'Bearer $token'
       ..headers['Accept'] = 'application/json';
+    if (credential!.publishableKey != null) {
+      if (!isSupabaseMerchantEndpoint(base) ||
+          !isSupabasePublishableKey(credential.publishableKey!)) {
+        throw const CommerceApiException('SELLER_AUTH_REQUIRED');
+      }
+      request.headers['apikey'] = credential.publishableKey!;
+    }
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
       request.headers['Idempotency-Key'] = commandId ?? commandKey(path, body);
       request.body = jsonEncode(body);
     }
     try {
-      final response = await _client
-          .send(request)
-          .timeout(const Duration(seconds: 20));
+      final timeout =
+          base.path == '/functions/v1/merchant' &&
+              (path.last == 'import' || path.last == 'prepare-media')
+          ? const Duration(seconds: 125)
+          : const Duration(seconds: 20);
+      final response = await _client.send(request).timeout(timeout);
       final bytes = await response.stream
           .fold<List<int>>(<int>[], (buffer, chunk) {
             if (buffer.length + chunk.length > _maxResponseBytes) {
@@ -106,7 +123,7 @@ class CommerceApi {
             }
             return buffer..addAll(chunk);
           })
-          .timeout(const Duration(seconds: 20));
+          .timeout(timeout);
       if (response.statusCode != 200) {
         throw CommerceApiException(switch (response.statusCode) {
           401 => 'SELLER_AUTH_REQUIRED',

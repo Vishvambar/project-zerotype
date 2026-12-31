@@ -9,6 +9,7 @@ import 'listing_draft.dart';
 
 const listingApiEndpoint = defaultListingEndpoint;
 const merchantIntakeNotice = "artisan-intake-v1";
+const supabaseIntakeNotice = "artisan-intake-v2-storage";
 
 class ListingSessionException implements Exception {
   const ListingSessionException(this.status, this.message);
@@ -41,7 +42,7 @@ class ListingSessionApi {
     required this.sellerScope,
     required this.credentialProvider,
     http.Client? client,
-  }) : base = Uri.parse(normalizeListingEndpoint(endpoint)),
+  }) : base = Uri.parse(normalizeMerchantEndpoint(endpoint)),
        apiKey = '',
        _client = client ?? http.Client() {
     if (base.host.isEmpty ||
@@ -60,6 +61,7 @@ class ListingSessionApi {
 
   /// The pilot and authenticated merchant modes are mutually exclusive.
   bool get isMerchant => credentialProvider != null;
+  bool get isSupabaseMerchant => isMerchant && isSupabaseMerchantEndpoint(base);
 
   Future<Map<String, String>> _headers() async {
     if (!isMerchant) return {if (apiKey.isNotEmpty) 'X-API-Key': apiKey};
@@ -74,7 +76,19 @@ class ListingSessionApi {
         'Sign in to your seller account.',
       );
     }
-    return {'Authorization': 'Bearer $token'};
+    if (credential!.publishableKey != null &&
+        (!isSupabaseMerchant ||
+            !isSupabasePublishableKey(credential.publishableKey!))) {
+      throw const ListingSessionException(
+        401,
+        'Invalid seller service configuration.',
+      );
+    }
+    return {
+      'Authorization': 'Bearer $token',
+      if (credential.publishableKey != null)
+        'apikey': credential.publishableKey!,
+    };
   }
 
   Uri _uri([String suffix = '']) => base.replace(
@@ -96,7 +110,10 @@ class ListingSessionApi {
               .hasMatch(uri.queryParameters['expected_revision'] ?? '')) {
         return null;
       }
-      return base.replace(path: uri.path, query: uri.query);
+      return base.replace(
+        path: '${base.path.replaceFirst(RegExp(r'/$'), '')}${uri.path}',
+        query: uri.query,
+      );
     }
     // Only the exact session's same-server derived marketplace image is allowed.
     final prefix = '/storage/products/session-$id/marketplace/';
@@ -122,6 +139,7 @@ class ListingSessionApi {
                 : 'Check the private server key.',
           404 => 'Listing session or pilot endpoint not found.',
           409 => 'The listing changed. Refresh and review the latest details.',
+          413 => 'Original files are too large. Try smaller files.',
           422 => 'Check the information you entered.',
           429 => 'AI is busy. Wait a minute before retrying.',
           _ => 'The private server could not complete this request.',
@@ -230,7 +248,10 @@ class ListingSessionApi {
         'session_id': id,
         'story_text': draft.artisanDescription,
         'language': language,
-        if (isMerchant) 'intake_notice': merchantIntakeNotice,
+        if (isMerchant)
+          'intake_notice': isSupabaseMerchant
+              ? supabaseIntakeNotice
+              : merchantIntakeNotice,
       });
     for (final photo in draft.photos) {
       request.files.add(
@@ -242,7 +263,19 @@ class ListingSessionApi {
         await http.MultipartFile.fromPath('voice', draft.voicePath!),
       );
     }
-    return _decode(await _send(request, timeout: 90), id);
+    if (isSupabaseMerchant &&
+        (request.files.any((file) => file.length > 8 * 1024 * 1024) ||
+            request.files.fold<int>(0, (sum, file) => sum + file.length) >
+                28 * 1024 * 1024)) {
+      throw const ListingSessionException(
+        413,
+        'Original files are too large. Use photos or recordings under 8 MB each (28 MB total).',
+      );
+    }
+    return _decode(
+      await _send(request, timeout: isSupabaseMerchant ? 130 : 90),
+      id,
+    );
   }
 
   Future<Map<String, dynamic>> answer(

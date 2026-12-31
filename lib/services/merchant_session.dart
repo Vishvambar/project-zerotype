@@ -18,10 +18,12 @@ class MerchantSession extends ChangeNotifier {
     this._identityClient,
     this.sellerScope,
     this._verifiedToken,
+    this.publishableKey,
   );
 
   final String origin;
   final String sellerScope;
+  final String? publishableKey;
   final Future<String?> Function() _tokens;
   final http.Client _identityClient;
   String? _verifiedToken;
@@ -41,21 +43,29 @@ class MerchantSession extends ChangeNotifier {
     http.Client? identityClient,
     http.Client? listingClient,
     http.Client? commerceClient,
+    String? publishableKey,
   }) async {
-    final origin = normalizeListingEndpoint(trustedOrigin);
-    if (origin.isEmpty) {
+    final origin = normalizeMerchantEndpoint(trustedOrigin);
+    if (origin.isEmpty ||
+        (isSupabaseMerchantEndpoint(Uri.parse(origin)) &&
+            (publishableKey == null ||
+                !isSupabasePublishableKey(publishableKey))) ||
+        (publishableKey != null &&
+            (!isSupabaseMerchantEndpoint(Uri.parse(origin)) ||
+                !isSupabasePublishableKey(publishableKey)))) {
       throw const FormatException('Missing merchant gateway.');
     }
     final client = identityClient ?? http.Client();
     try {
       final token = await accessTokenProvider();
-      final seller = await _verify(client, origin, token);
+      final seller = await _verify(client, origin, token, publishableKey);
       final session = MerchantSession._(
         origin,
         accessTokenProvider,
         client,
         seller,
         token,
+        publishableKey,
       );
       session.commerce = CommerceApi(
         origin,
@@ -80,6 +90,7 @@ class MerchantSession extends ChangeNotifier {
     http.Client client,
     String origin,
     String? token,
+    String? publishableKey,
   ) async {
     if (token == null || token.isEmpty || RegExp(r'\s').hasMatch(token)) {
       throw const CommerceApiException('SELLER_AUTH_REQUIRED');
@@ -87,6 +98,7 @@ class MerchantSession extends ChangeNotifier {
     final request = http.Request('GET', Uri.parse('$origin/api/v2/commerce/me'))
       ..followRedirects = false
       ..headers['Authorization'] = 'Bearer $token';
+    if (publishableKey != null) request.headers['apikey'] = publishableKey;
     final response = await client
         .send(request)
         .timeout(const Duration(seconds: 15));
@@ -127,7 +139,12 @@ class MerchantSession extends ChangeNotifier {
     if (token != _verifiedToken) {
       String verifiedSeller;
       try {
-        verifiedSeller = await _verify(_identityClient, origin, token);
+        verifiedSeller = await _verify(
+          _identityClient,
+          origin,
+          token,
+          publishableKey,
+        );
       } on CommerceApiException catch (error) {
         if (error.code == 'SELLER_AUTH_REQUIRED') close();
         rethrow;
@@ -140,7 +157,11 @@ class MerchantSession extends ChangeNotifier {
       _verifiedToken = token;
     }
     if (_closed) return null;
-    return CommerceCredential(sellerScope, token);
+    return CommerceCredential(
+      sellerScope,
+      token,
+      publishableKey: publishableKey,
+    );
   }
 
   /// Invalidate local credentials on logout; the sign-in host removes this UI.

@@ -7,6 +7,8 @@ import 'controllers/language_controller.dart';
 import 'controllers/seller_profile_controller.dart';
 import 'services/storage_service.dart';
 import 'services/merchant_oauth.dart';
+import 'services/supabase_merchant_auth.dart';
+import 'views/screens/supabase_merchant_login_gate.dart';
 import 'views/screens/merchant_login_gate.dart';
 
 /// Merchant builds fail closed on missing identity configuration. Pilot builds
@@ -17,6 +19,27 @@ void main() async {
   await languageCtrl.loadLanguagePreference();
 
   const mode = String.fromEnvironment('BAAZARSETU_MODE', defaultValue: 'pilot');
+  if (mode == 'supabase-merchant') {
+    SupabaseMerchantConfig? config;
+    if (!kIsWeb &&
+        const {
+          TargetPlatform.android,
+          TargetPlatform.iOS,
+        }.contains(defaultTargetPlatform)) {
+      try {
+        config = SupabaseMerchantConfig.fromBuild();
+      } on FormatException {
+        // Fail closed: no editable pilot URL or unverified local account.
+      }
+    }
+    runApp(
+      ChangeNotifierProvider.value(
+        value: languageCtrl,
+        child: SupabaseMerchantLoginGate(config: config),
+      ),
+    );
+    return;
+  }
   if (mode != 'pilot') {
     MerchantOAuthConfig? config;
     MerchantOAuthDriver? driver;

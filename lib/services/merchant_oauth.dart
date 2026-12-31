@@ -193,6 +193,20 @@ class MerchantTokenSession {
     }
   }
 
+  /// Invalidate memory before best-effort remote sign-out. The supplied
+  /// provider receives only the last access token and never logs it.
+  Future<void> signOut(Future<void> Function(String) revoke) async {
+    final access = _tokens?.accessToken;
+    close();
+    if (access != null && access.isNotEmpty) {
+      try {
+        await revoke(access);
+      } catch (_) {
+        /* local logout is final */
+      }
+    }
+  }
+
   void close() {
     _closed = true;
     _tokens = null;

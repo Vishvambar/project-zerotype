@@ -37,10 +37,7 @@ Supabase project URL, hosted deployment, payment or ONDC partner is configured.
 - `202612310012`: separately private raw evidence bucket + consent v2 + durable intake manifest, exact original-byte SHA and no upstream AI submission until the Storage archive is complete. Story/recordings remain private; no real data or retention/deletion action.
 - `functions/merchant`: partial TypeScript Edge HTTP adapter preserving the existing URL contract for the implemented seller and assigned-partner actions. Explicit Auth user check using the operator project URL and publishable/anon key, then user JWT forwarded to allowlisted RPCs. Does not use privileged keys or issue direct table writes. Unported paths fail closed, not fake success. When configured with optional server-only bridge secrets, the same function handles listing sessions, raw archive, receipt import, prepared media and scoped partner asset retrieval. Local config explicitly disables gateway JWT precheck and verifies Auth /user for every request; no hosted Edge deployment yet.
 
-Prepared image bytes remain in the staging schema to preserve the present
-receipt contract; moving them to private Supabase Storage is a separate
-migration with immutable object references, content SHA-256, access checks and
-retry/cleanup logic. Never upload real images to this stage.
+Prepared bytes remain in the old fixture schema only for baseline parity. New trusted prepared assets use private Storage with immutable references, verified SHA-256, scope checks and recovery journaling. Never upload real images to this stage.
 
 ## Test and release gates
 
@@ -58,7 +55,7 @@ No actual Supabase keys or project needed.
 | Support (staged) and audit | Same seller-only closure and assigned-partner response semantics; durable admission and consent; retention/withdrawal design |
 | AI bridge | Edge Functions with verified auth and server-only Ed25519 delegation; exact receipts/media; pinned operator-configured AI endpoint; no user URL or raw evidence leakage |
 | Storage | Private buckets, exact prepared image hash, ownership and explicit consent, versioned object references, recovery and deletion semantics |
-| Mobile integration | Supabase Auth session and existing API routes through Edge Functions, real user token validation, existing English/Hindi/Marathi UX retained, no service secret in APK |
+| Mobile integration (staged) | Supabase Auth session and existing API routes through Edge Functions, real user token validation, existing English/Hindi/Marathi UX retained, no service secret in APK |
 | Hosted validation | Scoped staging Supabase project; Auth/PostgREST/Storage/Edge behavior and key rotation, cross-tenant attacks, replay, restore, native device and GPU checks |
 | Production | Actual SNP sandbox and commercial approval, legal/privacy and operations, actual seller pilot, stable GPU hosting (Kaggle is testing only) |
 
@@ -111,3 +108,49 @@ privileged Storage/backend credentials remain Edge-only. Current migrations
 are intentionally not auto-deployed. Hosted Auth/PostgREST claims, API grants,
 RLS, Storage signed upload/download, Deno runtime and native phone end-to-end
 must be verified after staging access is provided.
+
+## Native staging app (no APK or hosted deployment yet)
+
+Explicit native mode selects the Supabase Auth login rather than the legacy
+OIDC merchant host or development pilot:
+
+```bash
+flutter run \
+  --dart-define=BAAZARSETU_MODE=supabase-merchant \
+  --dart-define=BAAZARSETU_SUPABASE_URL=https://YOUR-STAGING-PROJECT.supabase.co \
+  --dart-define=BAAZARSETU_SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLIC_PUBLISHABLE_KEY
+```
+
+The operator must configure a separate staging project, Auth test seller and
+partner accounts, and their exact UUID-to-actor enrollment before the app is
+usable. The login screen uses enrolled test email/password accounts and
+in-memory refresh-token rotation; no self-signup, password logging or local
+credential persistence. This is the initial test login, not a proposal to
+force rural artisans into email-based production login. Phone OTP/localized
+onboarding requires separate provider/cost and field validation.
+
+The app derives the fixed merchant endpoint `/functions/v1/merchant` from
+the project HTTPS origin and verifies `/api/v2/commerce/me` before rendering
+a seller workspace and after every changed access token. It forwards the
+public API key and user JWT to the Edge origin only. Legacy root-only pilot
+endpoint entry cannot override merchant mode. New intake notice explicitly
+describes private cloud storage and preserves original bytes; oversized
+files fail before sending, not silently recompressed. The production
+retention/withdrawal path and actual device testing remain release gates.
+
+Operator-only secrets needed later in the Edge Function environment:
+`BZS_AI_ORIGIN` (trusted current Kaggle test tunnel origin),
+`BZS_AI_DELEGATION_PKCS8_BASE64`, `BZS_AI_DELEGATION_KEY_ID`, and
+`BZS_SUPABASE_SECRET_KEY` (or provider-injected service-role key).
+The corresponding public PEM/key ID goes only to the delegated AI server.
+Use a dedicated generated key pair, never paste private keys into chat,
+GitHub, mobile build flags or test fixtures. The new private AI branch
+must include the prepared-image validation header milestone a1b14b0.
+
+Before any live staging deployment: review target project identity,
+backups and migrations (`supabase db push --dry-run` is inspection only),
+configure test users and policies, then verify actual hosted Auth,
+PostgREST, Edge and Storage with synthetic inputs. Feature-branch Actions
+test only; the legacy APK remains unchanged until the owner requests a
+new build. The AI GPU remains a temporary test dependency; do not put real
+sellers on an ephemeral Kaggle tunnel.
