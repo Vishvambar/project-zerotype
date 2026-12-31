@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -91,7 +92,9 @@ class MerchantSession extends ChangeNotifier {
         .timeout(const Duration(seconds: 15));
     if (response.statusCode != 200) {
       // Cancel the error body rather than buffering arbitrary response data.
-      await response.stream.listen((_) {}).cancel();
+      unawaited(
+        response.stream.listen((_) {}).cancel().catchError((Object _) {}),
+      );
       throw const CommerceApiException('SELLER_AUTH_REQUIRED');
     }
     final data = await response.stream
@@ -122,7 +125,13 @@ class MerchantSession extends ChangeNotifier {
       return null;
     }
     if (token != _verifiedToken) {
-      final verifiedSeller = await _verify(_identityClient, origin, token);
+      String verifiedSeller;
+      try {
+        verifiedSeller = await _verify(_identityClient, origin, token);
+      } on CommerceApiException catch (error) {
+        if (error.code == 'SELLER_AUTH_REQUIRED') close();
+        rethrow;
+      }
       if (_closed) return null;
       if (verifiedSeller != sellerScope) {
         close();

@@ -219,6 +219,39 @@ class _QuickListingHomeState extends State<QuickListingHome> {
                 ),
               ),
             ),
+          if (widget.merchant != null)
+            IconButton(
+              tooltip: t('Sign out', 'साइन आउट', 'साइन आउट'),
+              icon: const Icon(Icons.logout),
+              onPressed: () async {
+                final confirm = await showDialog<bool>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: Text(
+                      t('Sign out?', 'साइन आउट करें?', 'साइन आउट करायचे?'),
+                    ),
+                    content: Text(
+                      t(
+                        'Your saved drafts stay in this account on this device.',
+                        'सहेजे ड्राफ्ट इस डिवाइस पर इसी खाते में रहेंगे।',
+                        'जतन केलेले मसुदे या डिव्हाइसवर याच खात्यात राहतील.',
+                      ),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: Text(t('Cancel', 'रद्द करें', 'रद्द करा')),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        child: Text(t('Sign out', 'साइन आउट', 'साइन आउट')),
+                      ),
+                    ],
+                  ),
+                );
+                if (mounted && confirm == true) widget.merchant!.close();
+              },
+            ),
           if (widget.merchant == null)
             IconButton(
               tooltip: t('Profile', 'प्रोफ़ाइल', 'प्रोफाइल'),

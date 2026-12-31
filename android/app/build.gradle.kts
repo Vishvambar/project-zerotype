@@ -17,6 +17,9 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.projectzerotype.app"
+        manifestPlaceholders["appAuthRedirectScheme"] = "com.projectzerotype.app"
+        // Default deny cleartext; explicitly opt in only for a local pilot build.
+        manifestPlaceholders["baazarsetuAllowCleartext"]  = project.providers.gradleProperty("baazarsetuAllowCleartext").orElse("false").get()
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
