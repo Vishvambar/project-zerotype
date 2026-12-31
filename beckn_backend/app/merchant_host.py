@@ -23,7 +23,12 @@ from app.support_cases import SupportCases
 
 
 def create_merchant_app(
-    store: CommerceStore, identity: MerchantIdentity, gateway: ListingGateway
+    store: CommerceStore,
+    identity: MerchantIdentity,
+    gateway: ListingGateway,
+    *,
+    seller_ai_attempts: int = 4,
+    global_ai_attempts: int = 20,
 ) -> FastAPI:
     """Create the only externally intended resource API, with verified auth.
 
@@ -66,7 +71,11 @@ def create_merchant_app(
         listing_router(
             gateway,
             identity.seller,
-            IntakeAuthorization(Path(store.path + ".intake-audit.sqlite")),
+            IntakeAuthorization(
+                Path(store.path + ".intake-audit.sqlite"),
+                seller_ai_attempts,
+                global_ai_attempts,
+            ),
         )
     )
 

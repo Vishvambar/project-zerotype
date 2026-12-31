@@ -109,7 +109,15 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
       }
     } on ListingSessionException catch (error) {
       if (mounted) {
-        setState(() => _error = error.message);
+        setState(
+          () => _error = error.status == 429
+              ? t(
+                  'AI is busy. Your draft is safe. Wait a minute before retrying.',
+                  'AI व्यस्त है। ड्राफ्ट सुरक्षित है। एक मिनट बाद फिर कोशिश करें।',
+                  'AI व्यस्त आहे. मसुदा सुरक्षित आहे. एक मिनिटानंतर पुन्हा प्रयत्न करा.',
+                )
+              : error.message,
+        );
         if (error.status == 409) {
           try {
             final fresh = await widget.api.get(id);

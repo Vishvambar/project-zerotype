@@ -3,6 +3,7 @@
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
@@ -37,6 +38,64 @@ class IntakeAuditTests(unittest.TestCase):
                 columns
                 & {"audio", "photo", "transcript", "story", "token", "ip_address"}
             )
+
+    def test_rolling_admission_atomic_persistent_shared_create_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.sqlite"
+            now = [1000.0]
+            audit = IntakeAuthorization(
+                path, seller_limit=3, global_limit=4, clock=lambda: now[0]
+            )
+
+            def attempt(n):
+                try:
+                    # A distinct worker may reopen the same durable audit database.
+                    IntakeAuthorization(
+                        path, seller_limit=3, global_limit=4, clock=lambda: now[0]
+                    ).record_retry("s1", str(uuid4()))
+                    return 200
+                except CommerceError as e:
+                    return e.status
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(attempt, range(8)))
+            self.assertEqual(results.count(200), 3)
+            self.assertEqual(results.count(429), 5)
+            with self.assertRaises(CommerceError) as error:
+                audit.record("s1", str(uuid4()), NOTICE_VERSION, "en", 1, False, False)
+            self.assertEqual(error.exception.status, 429)
+            audit.record("s2", str(uuid4()), NOTICE_VERSION, "en", 1, False, False)
+            with self.assertRaises(CommerceError) as error:
+                audit.record_retry("s3", str(uuid4()))
+            self.assertEqual(error.exception.status, 429)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(
+                    db.execute("SELECT COUNT(*) FROM intake_authorizations").fetchone()[
+                        0
+                    ],
+                    1,
+                )
+                self.assertEqual(
+                    db.execute("SELECT COUNT(*) FROM ai_admission_attempts").fetchone()[
+                        0
+                    ],
+                    4,
+                )
+            now[0] += 60
+            audit.record("s1", str(uuid4()), NOTICE_VERSION, "en", 1, False, False)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(
+                    db.execute("SELECT COUNT(*) FROM intake_authorizations").fetchone()[
+                        0
+                    ],
+                    2,
+                )
+                self.assertEqual(
+                    db.execute("SELECT COUNT(*) FROM ai_admission_attempts").fetchone()[
+                        0
+                    ],
+                    1,
+                )
 
     def test_unavailable_audit_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

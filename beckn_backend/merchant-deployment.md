@@ -50,3 +50,17 @@ available in the Dot cloud, so use the GitHub smoke workflow for the image proof
 Official references: [Docker build best practices](https://docs.docker.com/build/building/best-practices/),
 [Dockerfile-specific build context](https://docs.docker.com/build/concepts/context/),
 [container configuration](https://docs.docker.com/reference/compose-file/container-spec/).
+
+### AI admission control
+The merchant audit database now also contains transient rolling-window counters.
+The operator can set `seller_ai_attempts_per_minute` (default 4) and
+`global_ai_attempts_per_minute` (default 20); these are conservative proposed
+pilot admission limits, not measured capacity. Every admitted create/retry
+attempt consumes a slot even if the result is lost or rejected downstream.
+SQLite BEGIN IMMEDIATE serializes independent workers; a 429 with a conservative
+60-second Retry-After stops the request before forwarding to AI. Current request
+body limits still apply; this is not network-level rate limiting, GPU residency,
+fair scheduling, a cap on outstanding private jobs, or measured throughput.
+Configure proxy limits and verify resource usage on the actual GPU before live
+seller use. Expired transient counters are pruned on admitted operations;
+consent-attempt audit rows are not deleted by this policy.

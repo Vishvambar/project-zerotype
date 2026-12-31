@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
 from app.commerce import CommerceStore
+from app.intake_authorization import IntakeAuthorization
 from app.listing_gateway import ListingGateway
 from app.merchant_host import create_merchant_app
 from app.merchant_identity import AccessKey, Enrollment, MerchantIdentity
@@ -185,6 +186,29 @@ class MerchantHostTests(unittest.TestCase):
             content=chunks(),
         )
         self.assertEqual(r.status_code, 413)
+
+    def test_ai_admission_limit_blocks_create_and_retry_without_upstream_call(self):
+        audit = IntakeAuthorization(Path(self.store.path + ".intake-audit.sqlite"))
+        for _ in range(4):
+            audit.record_retry("s1", str(uuid4()))
+        sid = str(uuid4())
+        headers = {"Authorization": "Bearer " + self.token()}
+        res = self.client.post(
+            "/api/v2/listing-sessions/" + sid + "/retry",
+            headers=headers,
+            json={"expected_revision": 1},
+        )
+        self.assertEqual(res.status_code, 429)
+        self.assertEqual(res.headers["Retry-After"], "60")
+        self.assertEqual(res.json()["detail"], "AI_ADMISSION_LIMIT")
+        res = self.client.post(
+            "/api/v2/listing-sessions",
+            headers=headers,
+            data={"session_id": sid, "intake_notice": "artisan-intake-v1"},
+            files={"photos": ("fixture.png", b"fixture", "image/png")},
+        )
+        self.assertEqual(res.status_code, 429)
+        self.assertEqual(res.headers["Retry-After"], "60")
 
     def test_operations_and_paging_are_authorized(self):
         report = self.read("/api/v2/commerce/operations")

@@ -56,6 +56,8 @@ class HostConfig(ConfigModel):
     ai_endpoint: str
     ai_signing_key_file: str
     ai_signing_key_id: str
+    seller_ai_attempts_per_minute: int = Field(default=4, ge=1, le=1000)
+    global_ai_attempts_per_minute: int = Field(default=20, ge=1, le=1000)
 
 
 def _absolute(value: str) -> Path:
@@ -84,6 +86,8 @@ def create_app_from_config():
         config = HostConfig.model_validate(
             json.loads(_bounded_read(_absolute(path), 256 * 1024))
         )
+        if config.seller_ai_attempts_per_minute > config.global_ai_attempts_per_minute:
+            raise ValueError("AI admission seller limit exceeds global limit")
         keys = {}
         for item in config.keys:
             if item.kid in keys:
@@ -127,7 +131,13 @@ def create_app_from_config():
         gateway = ListingGateway(
             config.ai_endpoint, private_key, config.ai_signing_key_id
         )
-        return create_merchant_app(store, identity, gateway)
+        return create_merchant_app(
+            store,
+            identity,
+            gateway,
+            seller_ai_attempts=config.seller_ai_attempts_per_minute,
+            global_ai_attempts=config.global_ai_attempts_per_minute,
+        )
     except (OSError, ValueError, TypeError, KeyError):
         # Invalid config may include private values in validation errors. Never
         # include those in startup logs; inspect the local config as operator.

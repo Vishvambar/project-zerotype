@@ -28,5 +28,7 @@
   "database_file": "/absolute/path/to/private/commerce.sqlite",
   "ai_endpoint": "https://private-ai.example.invalid",
   "ai_signing_key_file": "/absolute/path/to/private/gateway-signing-key.pem",
-  "ai_signing_key_id": "gateway-key-id"
+  "ai_signing_key_id": "gateway-key-id",
+  "seller_ai_attempts_per_minute": 4,
+  "global_ai_attempts_per_minute": 20
 }

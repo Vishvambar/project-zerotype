@@ -105,7 +105,7 @@ def _validate(paths: tuple[Path, ...]) -> None:
             },
         )
         _check_db(support, {"support_cases", "support_actions", "support_commands"})
-        _check_db(intake, {"intake_authorizations"})
+        _check_db(intake, {"intake_authorizations", "ai_admission_attempts"})
         if merchant.execute(
             "SELECT schema_version FROM commerce_metadata"
         ).fetchall() != [(SCHEMA_VERSION,)]:
@@ -183,7 +183,7 @@ def _validate(paths: tuple[Path, ...]) -> None:
         if any(
             seller not in enrollments
             for (seller,) in intake.execute(
-                "SELECT DISTINCT seller_id FROM intake_authorizations"
+                "SELECT seller_id FROM intake_authorizations UNION SELECT seller_id FROM ai_admission_attempts"
             )
         ):
             raise ValueError("Intake enrollment missing")
@@ -230,7 +230,7 @@ def backup(base: Path, output: Path, *, writers_stopped: bool) -> dict:
             _snapshot(source, target)
         _validate(targets)
         manifest = {
-            "format": "baazarsetu-merchant-offline-v1",
+            "format": "baazarsetu-merchant-offline-v2",
             "schema_version": SCHEMA_VERSION,
             "created_at": datetime.now(UTC).isoformat(),
             "scope": "merchant-commerce-support-intake-only",
@@ -265,7 +265,7 @@ def verify(bundle: Path) -> dict:
     result = json.loads(marker.read_text(encoding="utf-8"))
     if (
         not isinstance(result, dict)
-        or result.get("format") != "baazarsetu-merchant-offline-v1"
+        or result.get("format") != "baazarsetu-merchant-offline-v2"
         or result.get("schema_version") != SCHEMA_VERSION
         or result.get("scope") != "merchant-commerce-support-intake-only"
         or not isinstance(result.get("files"), dict)

@@ -123,6 +123,7 @@ class ListingSessionApi {
           404 => 'Listing session or pilot endpoint not found.',
           409 => 'The listing changed. Refresh and review the latest details.',
           422 => 'Check the information you entered.',
+          429 => 'AI is busy. Wait a minute before retrying.',
           _ => 'The private server could not complete this request.',
         },
       );

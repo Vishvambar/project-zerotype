@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 from app.commerce import CommerceError
-from app.intake_authorization import NOTICE_VERSION, IntakeAuthorization
+from app.intake_authorization import NOTICE_VERSION, WINDOW_SECONDS, IntakeAuthorization
 from app.listing_gateway import ListingGateway
 from app.routes.commerce_routes import SellerIdentity
 
@@ -50,7 +50,11 @@ def _call(fn, *args):
     try:
         return fn(*args)
     except CommerceError as exc:
-        raise HTTPException(exc.status, exc.code) from exc
+        raise HTTPException(
+            exc.status,
+            exc.code,
+            headers={"Retry-After": str(WINDOW_SECONDS)} if exc.status == 429 else None,
+        ) from exc
 
 
 def listing_router(
@@ -164,6 +168,7 @@ def listing_router(
     @router.post("/{session_id}/retry", status_code=202)
     def retry(session_id: str, body: Retry, owner: SellerIdentity = seller_dependency):
         """Resume work without permitting another tenant or stale revision."""
+        _call(audit.record_retry, owner.seller_id, session_id)
         return _call(
             gateway.command_session,
             owner.seller_id,

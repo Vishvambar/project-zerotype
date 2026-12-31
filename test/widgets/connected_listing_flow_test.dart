@@ -33,6 +33,53 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets(
+    'rate limited AI work preserves draft and never automatically retries',
+    (tester) async {
+      final draft = ListingDraft()
+        ..connectedSessionId = 'fixture-session'
+        ..name = 'Pot';
+      var requests = 0;
+      final api = ListingSessionApi.authenticated(
+        'https://merchant.example',
+        sellerScope: 's1',
+        credentialProvider: () async =>
+            const CommerceCredential('s1', 'fixture'),
+        client: MockClient((_) async {
+          requests++;
+          return http.Response(
+            '{"detail":"untrusted internal detail"}',
+            429,
+            headers: {'Retry-After': '60'},
+          );
+        }),
+      );
+      addTearDown(api.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectedListingScreen(
+            api: api,
+            draft: draft,
+            store: ListingStore(),
+            copy: const QuickCopy('en'),
+            intakeConfirmed: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'AI is busy. Your draft is safe. Wait a minute before retrying.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('untrusted internal'), findsNothing);
+      expect(draft.connectedSessionId, 'fixture-session');
+      await tester.pump(const Duration(seconds: 65));
+      expect(requests, 1);
+    },
+  );
+
+  testWidgets(
     'merchant intake cancel sends nothing, confirmation permits resume',
     (tester) async {
       const id = 'e5a71103-2095-4d09-b90a-c5ba5c88fc8f';

@@ -57,3 +57,9 @@ No outbound requests or tokens are needed.
 
 Private AI evidence/session backups, actual identity configuration, partner
 reconciliation and production recovery exercises are separate release gates.
+
+The admission-capacity addition uses offline bundle format v2 (commerce schema
+remains v3). It includes the transient admission counter table in the intake
+ledger; older v1 snapshots require the matching prior release to verify/restore,
+then an explicitly tested forward host migration. Do not silently interpret
+an old manifest as a new complete backup.
