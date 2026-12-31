@@ -511,6 +511,7 @@ class CommerceStore:
                 raise CommerceError("APPROVED_STUDIO_IMAGE_MISSING")
             return {
                 "session_id": product["source_session_id"],
+                "source_revision": product["source_revision"],
                 "receipt_hash": product["receipt_hash"],
                 "source_ref": ref,
             }
@@ -576,6 +577,10 @@ class CommerceStore:
                     "duration",
                     "loop",
                 }
+                # Pillow adds a decoder-generated frame timestamp on WebP
+                # load, including static images. This is not capture metadata.
+                if image.format == "WEBP" and type(image.info.get("timestamp")) is int:
+                    safe_info.add("timestamp")
                 if (
                     image.getexif()
                     or getattr(image, "text", {})

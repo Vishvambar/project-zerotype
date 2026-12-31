@@ -9,6 +9,10 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.testclient import TestClient
+from PIL import Image, PngImagePlugin
+
 from app.commerce import (
     CommerceError,
     CommerceStore,
@@ -17,9 +21,6 @@ from app.commerce import (
     price_to_paise,
 )
 from app.routes.commerce_routes import PartnerIdentity, SellerIdentity, commerce_router
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.testclient import TestClient
-from PIL import Image, PngImagePlugin
 
 
 def receipt(seller="s1", catalog="pot", stock=5, price=150.25):
@@ -310,6 +311,36 @@ class StoreTest(unittest.TestCase):
             accepted,
         )
         self.assertEqual(self.store.pending_events("s1", "p1"), [])
+
+    def test_static_webp_decoder_timestamp_is_not_private_metadata(self):
+        product = self.import_receipt("s1", receipt(), self.key())
+        # The real AI image studio produces single-frame WebP. Pillow adds
+        # a decoder timestamp on load even without embedded metadata.
+        clean = io.BytesIO()
+        Image.new("RGB", (40, 40), "brown").save(clean, format="WEBP")
+        private = io.BytesIO()
+        Image.new("RGB", (40, 40), "brown").save(
+            private, format="WEBP", xmp=b"<private>fixture location</private>"
+        )
+        self.raises(
+            "PREPARED_IMAGE_METADATA_REQUIRES_REVIEW",
+            self.store.stage_prepared_media,
+            "s1",
+            "pot",
+            product["revision"],
+            product["receipt_hash"],
+            private.getvalue(),
+            self.key(),
+        )
+        staged = self.store.stage_prepared_media(
+            "s1",
+            "pot",
+            product["revision"],
+            product["receipt_hash"],
+            clean.getvalue(),
+            self.key(),
+        )
+        self.assertEqual(staged["prepared_asset"]["mime_type"], "image/webp")
 
     def test_actual_prepared_media_bound_to_receipt_and_not_shared_early(self):
         p = self.import_receipt("s1", receipt(), self.key())
@@ -798,10 +829,11 @@ class ApiTest(unittest.TestCase):
                 raise CommerceError("RECEIPT_NOT_AUTHORIZED", 404)
             return receipt()
 
-        def resolve_image(seller, session, ref, receipt_hash):
-            if (seller, session, ref) != (
+        def resolve_image(seller, session, revision, ref, receipt_hash):
+            if (seller, session, revision, ref) != (
                 "s1",
                 "session-fixture",
+                3,
                 "/private/fixture/prepared.png",
             ):
                 raise CommerceError("ASSET_NOT_FOUND", 404)

@@ -120,14 +120,14 @@ def commerce_router(
     seller_auth: Callable,
     partner_auth: Callable,
     resolve_receipt: Callable[[str, str, int], dict],
-    resolve_prepared_image: Callable[[str, str, str, str], bytes],
+    resolve_prepared_image: Callable[[str, str, int, str, str], bytes],
 ) -> APIRouter:
     """Build a router with explicit trusted identity and receipt dependencies.
 
     resolve_receipt(seller_id, session_id, revision) must read the actual
     approved receipt from authoritative server storage, checking session owner
     and exact revision. Never pass untrusted client fields into this function.
-    resolve_prepared_image(seller, session, source_ref, receipt_hash) must return
+    resolve_prepared_image(seller, session, revision, source_ref, receipt_hash) must return
     the exact reviewed studio image via authorized private storage, never raw
     image bytes or an arbitrary URL fetch. The host is responsible for actual
     authentication, authorization and transport.
@@ -185,6 +185,7 @@ def commerce_router(
             resolve_prepared_image,
             owner,
             source["session_id"],
+            source["source_revision"],
             source["source_ref"],
             source["receipt_hash"],
         )
