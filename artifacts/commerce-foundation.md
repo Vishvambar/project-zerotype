@@ -264,3 +264,15 @@ network grievance. Actual applicable response deadlines, complaint contacts,
 resolution officers, escalation and dispute rules must be confirmed with the
 partner. See the official ONDC IGM guidance and policy chapter 6; never infer
 a seller-wide SLA from consumer-facing examples.
+
+The authenticated mobile workspace now exposes these local tickets from a
+dedicated Support Tickets entry and contextual catalogue/order actions,
+without restoring the previous generic Help flow. The seller selects a
+localized topic, optionally adds short details, and opens a local ticket.
+Case history attributes actions to seller or assigned partner. The seller
+may respond, reject a proposed resolution, or request further review; only
+a separately confirmed acceptance closes the case. Display any network
+reference explicitly as partner-reported. No real IGM submission, state
+change to payment or order, attachment capture, or claim of legal redress
+is made. Pilot list is bounded; older cases and actual operator support
+workflow need pagination and verified responsibility before deployment.

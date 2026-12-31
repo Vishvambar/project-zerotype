@@ -236,4 +236,34 @@ void main() {
     expect(importKeys.toSet().length, 1);
     expect(staged, 1);
   });
+  test('support detail rejects foreign seller or mismatched case', () async {
+    final row = <String, dynamic>{
+      'seller_id': 's2',
+      'case_id': 'case1',
+      'revision': 1,
+      'state': 'OPEN',
+      'summary': 'fixture',
+      'category': 'technical',
+      'actions': [],
+    };
+    final api = CommerceApi(
+      'https://merchant.example',
+      sellerScope: 's1',
+      credentialProvider: () async => const CommerceCredential('s1', 'fixture'),
+      client: MockClient((_) async => http.Response(jsonEncode(row), 200)),
+    );
+    addTearDown(api.close);
+    await expectLater(
+      api.supportCase('case1'),
+      throwsA(isA<CommerceApiException>()),
+    );
+    row['seller_id'] = 's1';
+    row['case_id'] = 'case2';
+    await expectLater(
+      api.supportCase('case1'),
+      throwsA(isA<CommerceApiException>()),
+    );
+    row['case_id'] = 'case1';
+    expect((await api.supportCase('case1'))['state'], 'OPEN');
+  });
 }

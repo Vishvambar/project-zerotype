@@ -9,6 +9,7 @@ import '../../config/routes.dart';
 import '../../services/commerce_api.dart';
 import '../../services/merchant_session.dart';
 import '../commerce/commerce_panel.dart';
+import '../commerce/support_cases_screen.dart';
 import '../../controllers/language_controller.dart';
 import '../../controllers/seller_profile_controller.dart';
 import '../screens/language_selection_screen.dart';
@@ -207,6 +208,17 @@ class _QuickListingHomeState extends State<QuickListingHome> {
               ),
             ),
           ),
+          if (_commerce != null)
+            IconButton(
+              tooltip: t('Support tickets', 'सहायता टिकट', 'सहाय्य विनंत्या'),
+              icon: const Icon(Icons.support_agent),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      SupportCasesScreen(api: _commerce!, copy: _copy),
+                ),
+              ),
+            ),
           if (widget.merchant == null)
             IconButton(
               tooltip: t('Profile', 'प्रोफ़ाइल', 'प्रोफाइल'),

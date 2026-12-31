@@ -320,6 +320,81 @@ class CommerceApi {
     return result;
   }
 
+  /// Read the current seller's local support queue; not an ONDC complaint list.
+  Future<List<Map<String, dynamic>>> supportCases() async {
+    final rows = await _list(['support']);
+    for (final row in rows) {
+      _validateSupport(row);
+    }
+    return rows;
+  }
+
+  void _validateSupport(Map<String, dynamic> row, [String? caseId]) {
+    if (row['seller_id'] != sellerScope ||
+        row['case_id'] is! String ||
+        (caseId != null && row['case_id'] != caseId) ||
+        row['revision'] is! int ||
+        row['summary'] is! String ||
+        row['category'] is! String ||
+        !const {
+          'OPEN',
+          'IN_REVIEW',
+          'WAITING_SELLER',
+          'PROPOSED',
+          'CLOSED',
+        }.contains(row['state'])) {
+      throw const CommerceApiException('INVALID_SUPPORT_CASE');
+    }
+  }
+
+  /// Open local support with one optional already-owned order or product.
+  Future<Map<String, dynamic>> openSupport(
+    String category,
+    String summary, {
+    String? orderId,
+    String? catalogId,
+  }) async {
+    final row = await _post(
+      ['support'],
+      {
+        'category': category,
+        'summary': summary,
+        'order_id': ?orderId,
+        'catalog_id': ?catalogId,
+      },
+    );
+    _validateSupport(row);
+    return row;
+  }
+
+  /// Read the current case and immutable response history from the server.
+  Future<Map<String, dynamic>> supportCase(String id) async {
+    final row = await _request(['support', id]);
+    if (row is! Map<String, dynamic>) {
+      throw const CommerceApiException('INVALID_SUPPORT_CASE');
+    }
+    _validateSupport(row, id);
+    if (row['actions'] is! List) {
+      throw const CommerceApiException('INVALID_SUPPORT_HISTORY');
+    }
+    return row;
+  }
+
+  /// Respond, accept or dispute a resolution, or request partner escalation.
+  Future<Map<String, dynamic>> supportAction(
+    String id,
+    int revision,
+    String action, {
+    String? note,
+  }) async {
+    final row = await _post(
+      ['support', id, 'action'],
+      {'expected_revision': revision, 'action': action, 'note': ?note},
+    );
+    _validateSupport(row, id);
+    return row;
+  }
+
   /// Owner closes the transport when the seller session ends.
   void close() => _client.close();
 }

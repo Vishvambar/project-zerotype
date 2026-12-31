@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/commerce_api.dart';
 import 'return_cases_screen.dart';
+import 'support_cases_screen.dart';
 import '../quick_listing/listing_draft.dart';
 import '../quick_listing/quick_listing_copy.dart';
 import '../quick_listing/quick_listing_screen.dart' show ink, teal;
@@ -458,6 +459,32 @@ class _CommercePanelState extends State<CommercePanel> {
                 },
           child: Text(t('Update stock', 'स्टॉक बदलें', 'साठा बदला')),
         ),
+      if (valid)
+        TextButton.icon(
+          onPressed: _busy
+              ? null
+              : () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => SupportCasesScreen(
+                      api: widget.api,
+                      copy: widget.copy,
+                      catalogId: id,
+                      contextLabel: row['name'] is String
+                          ? row['name'] as String
+                          : null,
+                    ),
+                  ),
+                ),
+          icon: const Icon(Icons.support_agent),
+          label: Text(
+            t(
+              'Report product issue',
+              'उत्पाद समस्या बताएँ',
+              'उत्पादन समस्या नोंदवा',
+            ),
+          ),
+        ),
     ]);
   }
 
@@ -486,6 +513,30 @@ class _CommercePanelState extends State<CommercePanel> {
       Text(
         '${t('Merchandise total (not payout)', 'उत्पाद कुल (भुगतान नहीं)', 'उत्पादन एकूण (पेमेंट नाही)')}: ${_money(row['merchandise_total_paise'])}',
       ),
+      if (valid)
+        TextButton.icon(
+          onPressed: _busy
+              ? null
+              : () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => SupportCasesScreen(
+                      api: widget.api,
+                      copy: widget.copy,
+                      orderId: id,
+                      contextLabel: '${t('Order', 'ऑर्डर', 'ऑर्डर')} $id',
+                    ),
+                  ),
+                ),
+          icon: const Icon(Icons.support_agent),
+          label: Text(
+            t(
+              'Report order issue',
+              'ऑर्डर समस्या बताएँ',
+              'ऑर्डर समस्या नोंदवा',
+            ),
+          ),
+        ),
       if (row['return_summary'] is Map) ...[
         Text(
           '${t('Returned items', 'वापस आए उत्पाद', 'परत आलेली उत्पादने')}: '
