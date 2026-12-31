@@ -154,6 +154,11 @@ def commerce_router(
         """List the authenticated seller's catalogue only."""
         return _call(store.list_products, owner)
 
+    @router.get("/catalogue/{catalog_id}")
+    def product(catalog_id: ID, owner: str = Depends(seller)):
+        """Read current record under verified seller scope."""
+        return _call(store.get_product, owner, catalog_id)
+
     @router.post("/catalogue/import")
     def import_receipt(
         body: ReceiptReference, key: CommandKey, owner: str = Depends(seller)

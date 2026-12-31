@@ -311,6 +311,12 @@ class StoreTest(unittest.TestCase):
             self.assertEqual([task.result() for task in reports], [0] * 16)
         self.assertEqual(self.product()["reserved"], 8)
 
+    def test_get_one_product_is_current_and_owner_scoped(self):
+        p = self.visible()
+        changed = self.store.adjust_stock("s1", "pot", p["revision"], 8, self.key())
+        self.assertEqual(self.store.get_product("s1", "pot"), changed)
+        self.raises("PRODUCT_NOT_FOUND", self.store.get_product, "s2", "pot")
+
     def test_visibility_requires_matching_partner_and_event(self):
         product = self.import_receipt("s1", receipt(), self.key())
         self.raises(

@@ -481,6 +481,16 @@ class CommerceStore:
         finally:
             db.close()
 
+    def get_product(self, seller: str, catalog_id: str) -> dict:
+        """Read one current seller-owned catalogue record, not replayed command data."""
+        self._partner(seller)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            return self._product(db, seller, catalog_id)
+        finally:
+            db.close()
+
     def list_orders(self, seller: str) -> list[dict]:
         """Read the seller's own orders and immutable merchandise line totals."""
         self._partner(seller)

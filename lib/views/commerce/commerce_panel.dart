@@ -292,25 +292,25 @@ class _CommercePanelState extends State<CommercePanel> {
             _title(draft.name),
             Text(
               t(
-                'Approved AI record. Prepare a commerce catalogue copy.',
-                'पुष्ट AI रिकॉर्ड। कैटलॉग की प्रति तैयार करें।',
-                'पुष्टी केलेली AI नोंद. कॅटलॉग प्रत तयार करा.',
+                'Approved AI record. Prepare the catalogue and reviewed photo together. Nothing is published.',
+                'पुष्ट AI रिकॉर्ड। कैटलॉग और जाँची हुई फोटो साथ तैयार करें। कुछ प्रकाशित नहीं होगा।',
+                'पुष्टी केलेली AI नोंद. कॅटलॉग व तपासलेला फोटो एकत्र तयार करा. काहीही प्रसिद्ध होणार नाही.',
               ),
             ),
             FilledButton(
               onPressed: _busy
                   ? null
                   : () => _mutate(
-                      () => widget.api.importReceipt(
+                      () => widget.api.prepareListing(
                         draft.connectedSessionId!,
                         draft.connectedReceipt!['session_revision'] as int,
                       ),
                     ),
               child: Text(
                 t(
-                  'Prepare catalogue record',
-                  'कैटलॉग रिकॉर्ड तैयार करें',
-                  'कॅटलॉग नोंद तयार करा',
+                  'Prepare catalogue & photo',
+                  'कैटलॉग और फोटो तैयार करें',
+                  'कॅटलॉग आणि फोटो तयार करा',
                 ),
               ),
             ),
@@ -342,6 +342,14 @@ class _CommercePanelState extends State<CommercePanel> {
       Text(
         '${t('Available', 'उपलब्ध', 'उपलब्ध')}: ${row['available'] ?? '—'} · ${t('Reserved', 'आरक्षित', 'राखीव')}: ${row['reserved'] ?? '—'}',
       ),
+      if (valid && canPrepare && !ready)
+        Text(
+          t(
+            'Catalogue saved. Prepare the approved photo to continue.',
+            'कैटलॉग सहेजा गया। आगे बढ़ने के लिए पुष्ट फोटो तैयार करें।',
+            'कॅटलॉग जतन झाला. पुढे जाण्यासाठी पुष्टी केलेला फोटो तयार करा.',
+          ),
+        ),
       if (valid && canPrepare && !ready)
         FilledButton(
           onPressed: _busy

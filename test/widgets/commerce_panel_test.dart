@@ -324,6 +324,21 @@ void main() {
     'only authenticated sellers own approved intake may be imported',
     (tester) async {
       var imports = 0;
+      var stages = 0;
+      Map<String, dynamic> product() => {
+        "seller_id": "s1",
+        "catalog_id": "pot",
+        "source_session_id": "own-session",
+        "source_revision": 3,
+        "revision": stages > 0 ? 2 : 1,
+        "status": "LOCAL_APPROVED",
+        "name": "Own approved record",
+        "unit_price_paise": 10050,
+        "available": 1,
+        "reserved": 0,
+        "on_hand": 1,
+        "prepared_asset": stages > 0 ? {"asset_id": "fixture"} : null,
+      };
       final own = ListingDraft()
         ..name = 'Own approved record'
         ..connectedSessionId = 'own-session'
@@ -340,15 +355,27 @@ void main() {
         credentialProvider: () async =>
             const CommerceCredential('s1', 'fixture'),
         client: MockClient((r) async {
-          if (r.method == 'POST') {
+          if (r.method == 'POST' && r.url.path.endsWith('/import')) {
             imports++;
             expect(jsonDecode(r.body), {
               'session_id': 'own-session',
               'session_revision': 3,
             });
-            return http.Response('{"seller_id":"s1"}', 200);
+            return http.Response(jsonEncode(product()), 200);
           }
-          return http.Response('[]', 200);
+          if (r.method == 'POST' && r.url.path.endsWith('/prepare-media')) {
+            stages++;
+            expect(jsonDecode(r.body), {'expected_revision': 1});
+            return http.Response(jsonEncode(product()), 200);
+          }
+          expect(r.method, 'GET'); // Never publish during preparation.
+          if (r.url.path.endsWith('/pot')) {
+            return http.Response(jsonEncode(product()), 200);
+          }
+          return http.Response(
+            jsonEncode(imports == 0 ? [] : [product()]),
+            200,
+          );
         }),
       );
       addTearDown(api.close);
@@ -369,9 +396,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Own approved record'), findsOneWidget);
       expect(find.text('Other seller record'), findsNothing);
-      await tester.tap(find.text('Prepare catalogue record'));
+      await tester.tap(find.text('Prepare catalogue & photo'));
       await tester.pumpAndSettle();
       expect(imports, 1);
+      expect(stages, 1);
+      expect(find.text('Request publication'), findsOneWidget);
+      expect(find.text('Visibility confirmed by partner'), findsNothing);
     },
   );
 }

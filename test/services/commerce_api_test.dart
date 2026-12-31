@@ -183,4 +183,57 @@ void main() {
       expect((await api.operations())['reservation_mismatch_count'], 1);
     },
   );
+  test('one-tap preparation uses current revision and recovers a lost response without second staging', () async {
+    var imported = 0;
+    var staged = 0;
+    var stageCommitted = false;
+    final importKeys = <String>[];
+    Map<String, dynamic> product(int rev, bool ready) => {
+      'seller_id': 's1',
+      'catalog_id': 'pot',
+      'source_session_id': 'session-1',
+      'source_revision': 3,
+      'revision': rev,
+      'status': 'LOCAL_APPROVED',
+      'prepared_asset': ready ? {'asset_id': 'asset'} : null,
+    };
+    final api = CommerceApi(
+      'https://merchant.example.test',
+      sellerScope: 's1',
+      credentialProvider: () async => const CommerceCredential('s1', 'fixture'),
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/import')) {
+          imported++;
+          importKeys.add(request.headers['idempotency-key']!);
+          return http.Response(
+            jsonEncode(product(1, false)),
+            200,
+          ); // historical receipt import
+        }
+        if (request.method == 'GET' && request.url.path.endsWith('/pot')) {
+          return http.Response(
+            jsonEncode(product(stageCommitted ? 3 : 2, stageCommitted)),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/prepare-media')) {
+          staged++;
+          expect(jsonDecode(request.body), {'expected_revision': 2});
+          stageCommitted = true;
+          return http.Response('', 503); // commit succeeded, response lost
+        }
+        fail('Unexpected request or publication');
+      }),
+    );
+    addTearDown(api.close);
+    await expectLater(
+      api.prepareListing('session-1', 3),
+      throwsA(isA<CommerceApiException>()),
+    );
+    final result = await api.prepareListing('session-1', 3);
+    expect(result['prepared_asset'], isA<Map>());
+    expect(imported, 2);
+    expect(importKeys.toSet().length, 1);
+    expect(staged, 1);
+  });
 }

@@ -180,6 +180,14 @@ class CrossRepositoryCheck(DelegationTests):
                     )
                     self.assertEqual(r.status_code, 200, r.text)
                     p = r.json()
+                    current = client.get(base + "/" + p["catalog_id"], headers=auth())
+                    self.assertEqual(current.json(), p)
+                    self.assertEqual(
+                        client.get(
+                            base + "/" + p["catalog_id"], headers=auth("b")
+                        ).status_code,
+                        404,
+                    )
                     r = client.post(
                         base + "/" + p["catalog_id"] + "/prepare-media",
                         headers={**auth(), "Idempotency-Key": "cross-stage"},

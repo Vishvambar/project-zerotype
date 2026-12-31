@@ -196,6 +196,55 @@ class CommerceApi {
         {'session_id': sessionId, 'session_revision': revision},
       );
 
+  /// Fetch one current owner-scoped product instead of scanning the catalogue.
+  Future<Map<String, dynamic>> currentProduct(String id) async {
+    final result = await _request(['catalogue', id]);
+    if (result is! Map<String, dynamic> ||
+        result['seller_id'] != sellerScope ||
+        result['catalog_id'] != id) {
+      throw const CommerceApiException('INVALID_PRODUCT');
+    }
+    return result;
+  }
+
+  /// One seller action prepares the approved record and image, never publishes.
+  /// Fetch the current record after importing so a replayed historical command
+  /// result cannot be used to stage against a stale product revision.
+  Future<Map<String, dynamic>> prepareListing(
+    String sessionId,
+    int sourceRevision,
+  ) async {
+    final imported = await importReceipt(sessionId, sourceRevision);
+    final id = imported['catalog_id'];
+    if (id is! String ||
+        imported['source_session_id'] != sessionId ||
+        imported['source_revision'] != sourceRevision) {
+      throw const CommerceApiException('INVALID_APPROVED_SOURCE');
+    }
+    final product = await currentProduct(id);
+    if (product['source_session_id'] != sessionId ||
+        product['source_revision'] != sourceRevision ||
+        product['revision'] is! int) {
+      throw const CommerceApiException('APPROVED_SOURCE_CHANGED');
+    }
+    if (product['prepared_asset'] is Map) return product;
+    if (!const {
+      'LOCAL_APPROVED',
+      'REJECTED',
+      'UNLISTED',
+    }.contains(product['status'])) {
+      throw const CommerceApiException('PREPARATION_NOT_ALLOWED');
+    }
+    final prepared = await prepareMedia(id, product['revision'] as int);
+    if (prepared['catalog_id'] != id ||
+        prepared['source_session_id'] != sessionId ||
+        prepared['source_revision'] != sourceRevision ||
+        prepared['prepared_asset'] is! Map) {
+      throw const CommerceApiException('INVALID_PREPARED_RESULT');
+    }
+    return prepared;
+  }
+
   /// Ask the host to resolve and stage the exact approved prepared image.
   Future<Map<String, dynamic>> prepareMedia(String id, int revision) => _post(
     ['catalogue', id, 'prepare-media'],

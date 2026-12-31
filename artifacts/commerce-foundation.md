@@ -205,3 +205,13 @@ entity revisions and outcome reconciliation; an acknowledgment alone is not
 external success. The older pending-list endpoint returns the first bounded
 page. A real partner must define retry/cancellation semantics, reconciliation
 queries and version-specific ONDC mapping before automatic delivery/release.
+
+## One-action catalogue preparation
+An approved seller can prepare the catalogue record and the exact reviewed
+photo with one action in Products. The mobile API imports the authoritative
+receipt, reads the current product by its owner-bound ID (not the historical
+idempotent response), and stages only if the verified source session/revision
+matches and media is not already staged. A failed/lost completion response is
+recoverable: the imported record remains, and retry checks current state
+before sending another stage command. Marketplace publication is still a
+separate explicit seller confirmation and partner-authoritative outcome.
