@@ -314,6 +314,20 @@ class MerchantHostTests(unittest.TestCase):
         r = action(base + "/action", self.token(), 6, "accept_resolution", "accepted")
         self.assertEqual(r.json()["state"], "CLOSED")
         self.assertEqual(len(r.json()["actions"]), 7)
+        # A new genuine request with identical text must not replay the closed one.
+        new_intent = {**seller, "Idempotency-Key": "new-intent"}
+        repeated = self.client.post(
+            "/api/v2/commerce/support", headers=new_intent, json=body
+        )
+        self.assertEqual(repeated.status_code, 200)
+        self.assertNotEqual(repeated.json()["case_id"], issue["case_id"])
+        self.assertEqual(repeated.json()["state"], "OPEN")
+        self.assertEqual(
+            self.client.post(
+                "/api/v2/commerce/support", headers=new_intent, json=body
+            ).json(),
+            repeated.json(),
+        )
         self.assertEqual(
             self.read(
                 "/api/v2/commerce/partners/s2/support", token=partner

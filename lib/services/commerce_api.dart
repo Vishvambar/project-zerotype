@@ -76,6 +76,7 @@ class CommerceApi {
   Future<Object?> _request(
     List<String> path, {
     Map<String, dynamic>? body,
+    String? commandId,
   }) async {
     final credential = await credentialProvider();
     final token = credential?.bearerToken;
@@ -91,7 +92,7 @@ class CommerceApi {
       ..headers['Accept'] = 'application/json';
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
-      request.headers['Idempotency-Key'] = commandKey(path, body);
+      request.headers['Idempotency-Key'] = commandId ?? commandKey(path, body);
       request.body = jsonEncode(body);
     }
     try {
@@ -139,9 +140,10 @@ class CommerceApi {
 
   Future<Map<String, dynamic>> _post(
     List<String> path,
-    Map<String, dynamic> body,
-  ) async {
-    final result = await _request(path, body: body);
+    Map<String, dynamic> body, {
+    String? commandId,
+  }) async {
+    final result = await _request(path, body: body, commandId: commandId);
     if (result is! Map<String, dynamic>) {
       throw const CommerceApiException('INVALID_RESPONSE');
     }
@@ -404,9 +406,17 @@ class CommerceApi {
   Future<Map<String, dynamic>> openSupport(
     String category,
     String summary, {
+    required String intentId,
     String? orderId,
     String? catalogId,
   }) async {
+    // A request intent is distinct from its content; two real tickets may
+    // have identical summaries. Retries of one intent must reuse its ID.
+    if (!RegExp(
+      r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+    ).hasMatch(intentId)) {
+      throw const CommerceApiException('CHECK_INPUT');
+    }
     final row = await _post(
       ['support'],
       {
@@ -415,6 +425,7 @@ class CommerceApi {
         'order_id': ?orderId,
         'catalog_id': ?catalogId,
       },
+      commandId: intentId,
     );
     _validateSupport(row);
     return row;

@@ -298,3 +298,15 @@ itself. Partner can read cases and confirm/reject after authenticating.
 Real network cancellation reason codes, quote trail, timing, return-to-origin
 and refund responsibilities must be mapped by the selected SNP. This does not
 claim ONDC certification or any payout.
+
+### Support request intent and retry
+A support request is an individual intent, not a hash of its description. A fresh
+UUID v4 identifies each confirmed new client request; retrying an uncertain
+response reuses its original UUID and exact payload. A definitive input/ownership
+rejection clears the pending request, while a network failure retains the retry
+action on the current screen (including if refreshing the queue fails). A later
+identical problem can therefore create a new ticket, even after an older one is
+closed. The server continues rejecting same-key/different-payload commands.
+Pending retry UI is session-memory only: after app termination the seller must
+inspect the existing queue before opening a new request. No raw support content
+is written to mobile preferences by this change.

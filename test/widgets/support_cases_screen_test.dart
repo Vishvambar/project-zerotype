@@ -9,6 +9,75 @@ import 'package:project_zerotype/views/commerce/support_cases_screen.dart';
 import 'package:project_zerotype/views/quick_listing/quick_listing_copy.dart';
 
 void main() {
+  testWidgets('lost response retries same intent; new request gets fresh ID', (
+    tester,
+  ) async {
+    final keys = <String>[];
+    final rows = <String, Map<String, dynamic>>{};
+    final api = CommerceApi(
+      'https://merchant.example',
+      sellerScope: 's1',
+      credentialProvider: () async => const CommerceCredential('s1', 'test'),
+      client: MockClient((request) async {
+        if (request.method == 'POST') {
+          final key = request.headers['idempotency-key']!;
+          keys.add(key);
+          final record = rows.putIfAbsent(
+            key,
+            () => {
+              'seller_id': 's1',
+              'case_id': 'ticket-${rows.length + 1}',
+              'revision': 1,
+              'state': 'OPEN',
+              'category': 'technical',
+              'summary': 'App problem',
+              'actions': [],
+            },
+          );
+          if (keys.length == 1) throw Exception('response lost after commit');
+          return http.Response(jsonEncode(record), 200);
+        }
+        final id = request.url.pathSegments.last;
+        if (id == 'support') {
+          if (keys.length == 1) return http.Response('{}', 503);
+          return http.Response(jsonEncode(rows.values.toList()), 200);
+        }
+        return http.Response(
+          jsonEncode(rows.values.firstWhere((r) => r['case_id'] == id)),
+          200,
+        );
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SupportCasesScreen(api: api, copy: const QuickCopy('en')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> open() async {
+      await tester.tap(find.text('New support request'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ChoiceChip, 'App problem'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open support ticket'));
+      await tester.pumpAndSettle();
+    }
+
+    await open();
+    expect(rows.length, 1);
+    expect(find.text('Retry same request'), findsOneWidget);
+    await tester.tap(find.text('Retry same request'));
+    await tester.pumpAndSettle();
+    expect(keys[0], keys[1]);
+    expect(rows.length, 1);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await open();
+    expect(keys[2], isNot(keys[0]));
+    expect(rows.length, 2);
+  });
+
   testWidgets(
     'seller opens contextual support and explicitly accepts partner proposal',
     (tester) async {

@@ -236,6 +236,48 @@ void main() {
     expect(importKeys.toSet().length, 1);
     expect(staged, 1);
   });
+  test(
+    'support request intents distinguish repeat requests from retries',
+    () async {
+      final keys = <String>[];
+      final api = CommerceApi(
+        'https://merchant.example',
+        sellerScope: 's1',
+        credentialProvider: () async =>
+            const CommerceCredential('s1', 'fixture'),
+        client: MockClient((request) async {
+          keys.add(request.headers['idempotency-key']!);
+          expect(jsonDecode(request.body), {
+            'category': 'technical',
+            'summary': 'App problem',
+          });
+          return http.Response(
+            jsonEncode({
+              'seller_id': 's1',
+              'case_id': 'case-${keys.length}',
+              'revision': 1,
+              'state': 'OPEN',
+              'summary': 'App problem',
+              'category': 'technical',
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(api.close);
+      const first = '12345678-1234-4234-8234-123456789abc';
+      const second = '12345678-1234-4234-8234-123456789abd';
+      await api.openSupport('technical', 'App problem', intentId: first);
+      await api.openSupport('technical', 'App problem', intentId: first);
+      await api.openSupport('technical', 'App problem', intentId: second);
+      expect(keys, [first, first, second]);
+      await expectLater(
+        api.openSupport('technical', 'App problem', intentId: 'bad'),
+        throwsA(isA<CommerceApiException>()),
+      );
+      expect(keys.length, 3);
+    },
+  );
   test('support detail rejects foreign seller or mismatched case', () async {
     final row = <String, dynamic>{
       'seller_id': 's2',

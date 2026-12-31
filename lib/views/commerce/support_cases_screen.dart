@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../services/commerce_api.dart';
 import '../quick_listing/quick_listing_copy.dart';
@@ -28,15 +29,25 @@ class _SupportCasesScreenState extends State<SupportCasesScreen> {
   late Future<List<Map<String, dynamic>>> _cases;
   bool _busy = false;
   String? _message;
+  Map<String, String>? _pending;
+  String? _pendingId;
   String t(String en, String hi, String mr) => widget.copy.t(en, hi, mr);
   @override
   void initState() {
     super.initState();
-    _cases = widget.api.supportCases();
+    _cases = _loadCases();
+  }
+
+  Future<List<Map<String, dynamic>>> _loadCases() {
+    final future = widget.api.supportCases();
+    // A fast HTTP failure can occur before the next FutureBuilder frame.
+    // Observe it now without changing the error delivered to the builder.
+    future.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return future;
   }
 
   void _refresh() {
-    final future = widget.api.supportCases();
+    final future = _loadCases();
     setState(() {
       _cases = future;
     });
@@ -52,6 +63,7 @@ class _SupportCasesScreenState extends State<SupportCasesScreen> {
     _ => t('Other', 'अन्य', 'इतर'),
   };
   Future<void> _openCase() async {
+    if (_pending != null) return;
     String? selected;
     String details = '';
     final result = await showDialog<Map<String, String>>(
@@ -142,6 +154,15 @@ class _SupportCasesScreenState extends State<SupportCasesScreen> {
       ),
     );
     if (result == null || !mounted) return;
+    _pending = result;
+    _pendingId = const Uuid().v4();
+    await _sendPending();
+  }
+
+  Future<void> _sendPending() async {
+    final result = _pending;
+    final intentId = _pendingId;
+    if (_busy || result == null || intentId == null) return;
     setState(() {
       _busy = true;
       _message = null;
@@ -150,19 +171,36 @@ class _SupportCasesScreenState extends State<SupportCasesScreen> {
       final row = await widget.api.openSupport(
         result['category']!,
         result['summary']!,
+        intentId: intentId,
         orderId: widget.orderId,
         catalogId: widget.catalogId,
       );
+      _pending = null;
+      _pendingId = null;
       if (!mounted) return;
       await _detail(row['case_id'] as String);
-    } catch (_) {
+    } on CommerceApiException catch (error) {
+      final rejected = const {
+        'CHECK_INPUT',
+        'NOT_FOUND_OR_NOT_AUTHORIZED',
+      }.contains(error.code);
+      if (rejected) {
+        _pending = null;
+        _pendingId = null;
+      }
       if (mounted) {
         setState(
-          () => _message = t(
-            'Could not confirm the ticket. Refresh before retrying.',
-            'टिकट की पुष्टि नहीं हुई। फिर से पहले ताज़ा करें।',
-            'विनंतीची पुष्टी झाली नाही. पुन्हा प्रयत्नापूर्वी पहा.',
-          ),
+          () => _message = rejected
+              ? t(
+                  'Request rejected. Check the information and try again.',
+                  'अनुरोध अस्वीकार हुआ। जानकारी जाँचकर फिर कोशिश करें।',
+                  'विनंती नाकारली. माहिती तपासून पुन्हा प्रयत्न करा.',
+                )
+              : t(
+                  'Could not confirm the ticket. Retry the same request safely.',
+                  'टिकट की पुष्टि नहीं हुई। उसी अनुरोध को सुरक्षित रूप से फिर भेजें।',
+                  'विनंतीची पुष्टी झाली नाही. तीच विनंती सुरक्षितपणे पुन्हा पाठवा.',
+                ),
         );
       }
     } finally {
@@ -205,15 +243,32 @@ class _SupportCasesScreenState extends State<SupportCasesScreen> {
         }
         if (snapshot.hasError) {
           return Center(
-            child: TextButton(
-              onPressed: _refresh,
-              child: Text(
-                t(
-                  'Could not load tickets. Retry.',
-                  'टिकट नहीं मिले। फिर कोशिश करें।',
-                  'विनंत्या मिळाल्या नाहीत. पुन्हा प्रयत्न करा.',
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_message != null) Text(_message!),
+                TextButton(
+                  onPressed: _busy ? null : _refresh,
+                  child: Text(
+                    t(
+                      'Could not load tickets. Retry.',
+                      'टिकट नहीं मिले। फिर कोशिश करें।',
+                      'विनंत्या मिळाल्या नाहीत. पुन्हा प्रयत्न करा.',
+                    ),
+                  ),
                 ),
-              ),
+                if (_pending != null)
+                  FilledButton(
+                    onPressed: _busy ? null : _sendPending,
+                    child: Text(
+                      t(
+                        'Retry same request',
+                        'वही अनुरोध फिर भेजें',
+                        'तीच विनंती पुन्हा पाठवा',
+                      ),
+                    ),
+                  ),
+              ],
             ),
           );
         }
@@ -236,7 +291,7 @@ class _SupportCasesScreenState extends State<SupportCasesScreen> {
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
             FilledButton.icon(
-              onPressed: _busy ? null : _openCase,
+              onPressed: _busy || _pending != null ? null : _openCase,
               icon: const Icon(Icons.support_agent),
               label: Text(
                 t(
@@ -246,6 +301,17 @@ class _SupportCasesScreenState extends State<SupportCasesScreen> {
                 ),
               ),
             ),
+            if (_pending != null)
+              FilledButton(
+                onPressed: _busy ? null : _sendPending,
+                child: Text(
+                  t(
+                    'Retry same request',
+                    'वही अनुरोध फिर भेजें',
+                    'तीच विनंती पुन्हा पाठवा',
+                  ),
+                ),
+              ),
             if (rows.isEmpty)
               Text(
                 t(
