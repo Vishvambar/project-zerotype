@@ -26,7 +26,7 @@ export function raceRequests(seller,product,uuid=()=>crypto.randomUUID()){
 }
 export class SimulatorClient {
  #cfg;#token=null;#scope=null;#transport;
- constructor(url,key,transport=fetch){this.#cfg=validateConfig(url,key);this.#transport=transport;}
+ constructor(url,key,transport=(url,init)=>globalThis.fetch(url,init)){this.#cfg=validateConfig(url,key);this.#transport=transport;}
  get scope(){return this.#scope;}
  async #request(path,body,token=this.#token) {
   const start=performance.now();

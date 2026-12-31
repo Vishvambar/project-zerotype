@@ -52,3 +52,19 @@ test('race requests use the full observed availability, exact price and two sepa
  for(const r of requests)assert.deepEqual(r.p_body.lines,[{catalog_id:'pot',quantity:2,unit_price_paise:15025}]);
  assert.throws(()=>raceRequests('sim-clay',{status:'VISIBLE',catalog_id:'pot',available:0,unit_price_paise:15025}));
 });
+
+test('default transport retains browser global receiver for native fetch',async()=>{
+ const original=globalThis.fetch;
+ globalThis.fetch=async function(url,opt){
+  assert.equal(this,globalThis,'native Window fetch must have the global receiver');
+  if(url.includes('/token?'))return Response.json({access_token:'fixture',token_type:'bearer'});
+  if(url.endsWith('bzs_simulator_scope'))return Response.json(scope);
+  if(url.includes('/logout?'))return new Response(null,{status:204});
+  throw Error('unexpected');
+ };
+ try{
+  const client=new SimulatorClient(URL,KEY);
+  assert.deepEqual(await client.login('fixture@example.invalid','synthetic'),scope);
+  await client.logout();
+ }finally{globalThis.fetch=original;}
+});

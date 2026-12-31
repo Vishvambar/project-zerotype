@@ -10,15 +10,15 @@ const server=createServer((req,res)=>{
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const origin='http://127.0.0.1:'+server.address().port;
-let browser;
+let browser,page;const errs=[],routes=[],consoleErrors=[];
 try{
 browser=await chromium.launch({headless:true});
-const page=await browser.newPage({viewport:{width:1280,height:900}});
-const errs=[];page.on('pageerror',e=>errs.push(e.message));
+page=await browser.newPage({viewport:{width:1280,height:900}});
+page.on('pageerror',e=>errs.push(e.message));page.on('console',msg=>{if(msg.type()==='error')consoleErrors.push(msg.text());});
 const scope={mode:'SYNTHETIC_ONLY',partner_id:'sim-market',sellers:['sim-clay','sim-textile']};
 let calls=0,order=null,prior=null;
 await page.route('https://stagingfixture.supabase.co/**',async route=>{
- const req=route.request();const h={'access-control-allow-origin':origin,'access-control-allow-headers':'authorization, apikey, content-type','access-control-allow-methods':'POST,OPTIONS','content-type':'application/json'};
+ const req=route.request();routes.push(req.method()+' '+new URL(req.url()).pathname);const h={'access-control-allow-origin':origin,'access-control-allow-headers':'authorization, apikey, content-type','access-control-allow-methods':'POST,OPTIONS','content-type':'application/json'};
  if(req.method()==='OPTIONS')return route.fulfill({status:204,headers:h});
  const b=req.postDataJSON(),url=req.url();let data;
  if(url.includes('/token?'))data={access_token:'synthetic-token',token_type:'bearer'};
@@ -48,5 +48,5 @@ await page.locator('#seller').selectOption('sim-textile');await page.waitForFunc
 await page.locator('#logout').click();await page.locator('#login').waitFor({state:'visible'});assert.deepEqual(errs,[]);
 console.log('PASS: browser login, live catalogue display, scenario creation, acknowledgement loss, exact replay, tenant selection and logout');
 
-}finally{if(browser)await browser.close();server.close();}
+}catch(err){if(page){console.error('Simulator UI diagnostics:',JSON.stringify({status:await page.locator('#status').textContent().catch(()=>null),result:await page.locator('#result').textContent().catch(()=>null),errs,routes,consoleErrors}));}throw err;}finally{if(browser)await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
