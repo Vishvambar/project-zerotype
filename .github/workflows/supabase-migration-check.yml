@@ -40,3 +40,21 @@ jobs:
         env:
           BZS_LOCAL_PG_TEST: '1'
           BZS_LOCAL_PG_PASSWORD: bzs_local_ci_only
+
+  simulator-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: supabase/tests
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Simulator browser interaction (all provider requests mocked)
+        run: node simulator-browser.cjs

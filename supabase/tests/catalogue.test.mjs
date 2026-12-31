@@ -10,7 +10,7 @@ const P2='55555555-5555-4555-8555-555555555555';
 const UNKNOWN = '33333333-3333-4333-8333-333333333333';
 
 /** Simulate the hosted Auth schema and request claim boundary, not a real auth server. */
-async function fixture() {
+async function fixture(seed=true) {
   const db = new PGlite();
   await db.exec(`CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;
   CREATE SCHEMA storage; CREATE TABLE storage.buckets(id TEXT PRIMARY KEY,name TEXT NOT NULL,public BOOLEAN NOT NULL,file_size_limit BIGINT,allowed_mime_types TEXT[]);
@@ -23,10 +23,10 @@ async function fixture() {
   CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
     $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
   INSERT INTO auth.users VALUES ('${S1}'),('${S2}'),('${UNKNOWN}'),('${P1}'),('${P2}');`);
-  for (const f of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql']) {
+  for (const f of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql','202612310013_simulator_guard.sql']) {
     await db.exec(await readFile(new URL('../migrations/'+f,import.meta.url),'utf8'));
   }
-  await db.exec(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1'),('s2','p2');
+  if(seed) await db.exec(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1'),('s2','p2');
     INSERT INTO bzs_private.seller_principals(user_id,seller_id) VALUES ('${S1}','s1'),('${S2}','s2');
     INSERT INTO bzs_private.partner_principals(user_id,partner_id) VALUES ('${P1}','p1'),('${P2}','p2');
     INSERT INTO bzs_private.commerce_products(seller_id,catalog_id,partner_id,receipt_json,receipt_hash,source_session_id,source_revision,draft_version,name,description,category,domain_code,unit_price_paise,on_hand,status)
@@ -587,4 +587,131 @@ test('private raw archive is consent-bound and immutable across retries; only co
  const saved=await value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S1,AI_SESSION,a.attempt_id]);
  assert.equal(saved.phase,'ARCHIVED');assert.deepEqual(await value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S1,AI_SESSION,a.attempt_id]),saved);
  await assert.rejects(value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S2,AI_SESSION,a.attempt_id]),/INTAKE_NOTICE_REQUIRED/);
+});
+
+const SIM_S='66333333-3333-4333-8333-333333333333';
+const SIM_S2='77333333-3333-4333-8333-333333333333';
+const SIM_P='88333333-3333-4333-8333-333333333333';
+const SIM='sim-clay';
+async function simFixture() {
+ const db=await fixture();
+ await db.exec(`INSERT INTO auth.users VALUES ('${SIM_S}'),('${SIM_S2}'),('${SIM_P}');
+ INSERT INTO bzs_private.commerce_enrollments VALUES ('sim-clay','sim-market'),('sim-textile','sim-market');
+ INSERT INTO bzs_private.seller_principals(user_id,seller_id) VALUES ('${SIM_S}','sim-clay'),('${SIM_S2}','sim-textile');
+ INSERT INTO bzs_private.partner_principals(user_id,partner_id) VALUES ('${SIM_P}','sim-market');
+ INSERT INTO bzs_private.simulator_fixtures VALUES ('sim-clay','sim-market'),('sim-textile','sim-market');
+ INSERT INTO bzs_private.commerce_products(seller_id,catalog_id,partner_id,receipt_json,receipt_hash,source_session_id,source_revision,draft_version,name,description,category,domain_code,unit_price_paise,on_hand,status,external_id)
+ VALUES ('sim-clay','pot','sim-market','{"final_price_inr":150.25}','sim-hash','sim-session',3,4,'Fixture clay pot','Synthetic catalogue','Pottery','ONDC:RET16',15025,5,'VISIBLE','sim-ext'),
+ ('sim-textile','scarf','sim-market','{"final_price_inr":99.01}','sim-hash-2','sim-session-2',3,4,'Fixture scarf','Synthetic catalogue','Textile','ONDC:RET12',9901,8,'VISIBLE','sim-ext-2');`);
+ return db;
+}
+const sim=(db,action,{seller=SIM,target=null,caseId=null,key=null,body={}}={})=>value(db,
+ 'SELECT bzs_simulator_action($1,$2,$3,$4,$5,$6::jsonb) AS value',[seller,action,target,caseId,key,JSON.stringify(body)]);
+
+test('simulator: default off; strict synthetic partner, actor and scope; no direct mutation/reset',async t=>{
+ const db=await simFixture();t.after(()=>db.close());
+ await login(db,SIM_P);
+ await assert.rejects(db.query('SELECT bzs_simulator_scope()'),/SIMULATOR_DISABLED/);
+ await assert.rejects(db.query("UPDATE bzs_private.simulator_settings SET enabled=TRUE"),/permission denied/);
+ await db.exec('RESET ROLE');await db.exec('UPDATE bzs_private.simulator_settings SET enabled=TRUE');
+ await login(db,P1);await assert.rejects(db.query('SELECT bzs_simulator_scope()'),/SIMULATOR_FIXTURE_REQUIRED/);
+ await login(db,SIM_S);await assert.rejects(db.query('SELECT bzs_simulator_scope()'),/PARTNER_AUTH_REQUIRED/);
+ await login(db,'','anon');await assert.rejects(db.query('SELECT bzs_simulator_scope()'),/permission denied/);
+ await login(db,SIM_P);
+ assert.deepEqual(await value(db,'SELECT bzs_simulator_scope() AS value'),{mode:'SYNTHETIC_ONLY',partner_id:'sim-market',sellers:['sim-clay','sim-textile']});
+ await assert.rejects(sim(db,'catalogue',{seller:'s1'}),/SIMULATOR_FIXTURE_REQUIRED/);
+ await assert.rejects(sim(db,'reset',{target:'pot',key:'sim-reset'}),/SIMULATOR_ACTION_NOT_ALLOWED/);
+ await assert.rejects(sim(db,'reserve',{key:'no-prefix',body:{order_id:'sim-order',lines:[]}}),/SIMULATOR_COMMAND_PREFIX_REQUIRED/);
+ await db.exec('RESET ROLE'); await db.exec("INSERT INTO bzs_private.commerce_enrollments VALUES ('not-a-fixture','sim-market')");
+ await login(db,SIM_P);await assert.rejects(db.query('SELECT bzs_simulator_scope()'),/SIMULATOR_FIXTURE_REQUIRED/);
+});
+
+test('simulator: real seller workflow, duplicate response, stock, partial cancel, damaged return and scope',async t=>{
+ const db=await simFixture();t.after(()=>db.close());
+ await db.exec('UPDATE bzs_private.simulator_settings SET enabled=TRUE');await login(db,SIM_P);
+ const products=await sim(db,'catalogue');assert.equal(products.records[0].available,5);
+ const order='sim-test-order',body={order_id:order,lines:[{catalog_id:'pot',quantity:3,unit_price_paise:15025}]};
+ const first=await sim(db,'reserve',{key:'sim-reserve',body});
+ assert.equal(first.state,'RESERVED');assert.deepEqual(await sim(db,'reserve',{key:'sim-reserve',body}),first);
+ await assert.rejects(sim(db,'reserve',{key:'sim-reserve',body:{...body,lines:[{catalog_id:'pot',quantity:2,unit_price_paise:15025}]}}),/IDEMPOTENCY_CONFLICT/);
+ await assert.rejects(sim(db,'reserve',{key:'sim-too-many',body:{...body,order_id:'sim-bad',lines:[{catalog_id:'pot',quantity:3,unit_price_paise:15025}]}}),/INSUFFICIENT_STOCK/);
+ await assert.rejects(sim(db,'order_event',{target:order,key:'sim-early',body:{expected_revision:1,event:'deliver'}}),/INVALID_ORDER_TRANSITION/);
+ await sim(db,'cancel_request',{target:order,caseId:'sim-c1',key:'sim-cancel',body:{expected_order_revision:1,reason:'Synthetic partial cancellation',lines:[{catalog_id:'pot',quantity:1}]}});
+ await sim(db,'cancel_resolve',{target:order,caseId:'sim-c1',key:'sim-confirm',body:{expected_revision:1,confirmed:true,reason:'Synthetic confirmed'}});
+ await login(db,SIM_S2);await assert.rejects(db.query("SELECT bzs_get_order('sim-test-order')"),/ORDER_NOT_FOUND/);
+ await login(db,SIM_S);
+ assert.equal((await value(db,"SELECT bzs_get_product('pot') AS value")).reserved,2);
+ assert.equal((await value(db,"SELECT bzs_get_order('sim-test-order') AS value")).state,'RESERVED');
+ await sellerAction(db,'accept',order,{expected_revision:3,action:'accept'});
+ await sellerAction(db,'pack',order,{expected_revision:4,action:'pack'});
+ await login(db,SIM_P);
+ const delivery=await sim(db,'order_event',{target:order,key:'sim-handoff',body:{expected_revision:5,event:'handoff'}});
+ assert.equal(delivery.state,'HANDED_OVER');
+ await sim(db,'order_event',{target:order,key:'sim-deliver',body:{expected_revision:6,event:'deliver'}});
+ await sim(db,'return_request',{target:order,caseId:'sim-r1',key:'sim-ret',body:{expected_order_revision:7,reason:'Synthetic broken item',lines:[{catalog_id:'pot',quantity:1}]}});
+ await sim(db,'return_event',{target:order,caseId:'sim-r1',key:'sim-received',body:{expected_revision:1,event:'received'}});
+ await login(db,SIM_S);
+ await sellerCase(db,'inspection',order,'sim-r1','return_inspect',{expected_revision:2,lines:[{catalog_id:'pot',sellable_quantity:0}]});
+ await login(db,SIM_P);
+ const result=await sim(db,'return_event',{target:order,caseId:'sim-r1',key:'sim-complete',body:{expected_revision:3,event:'complete'}});
+ assert.equal(result.state,'COMPLETED');
+ assert.deepEqual(await sim(db,'return_event',{target:order,caseId:'sim-r1',key:'sim-complete',body:{expected_revision:3,event:'complete'}}),result);
+ const final=await sim(db,'order',{target:order});
+ assert.equal(final.return_summary.returned_units,1);assert.equal(final.return_summary.restocked_units,0);
+ assert.equal((await sim(db,'catalogue')).records[0].available,3);
+ assert.equal((await sim(db,'orders',{seller:'sim-textile'})).records.length,0);
+ await login(db,SIM_S);assert.equal((await value(db,"SELECT bzs_get_product('pot') AS value")).on_hand,3);
+ await db.exec('RESET ROLE');await db.exec('UPDATE bzs_private.simulator_settings SET enabled=FALSE');
+ await login(db,SIM_P);await assert.rejects(sim(db,'orders'),/SIMULATOR_DISABLED/);
+});
+
+test('staging seed is opt-in, requires empty ledger and does not overwrite existing fixtures',async t=>{
+ const db=await fixture(false);t.after(()=>db.close());
+ const script=await readFile(new URL('../simulator/seed-staging.sql',import.meta.url),'utf8');
+ await assert.rejects(db.exec(script),/Staging fixture confirmation/);await db.exec('ROLLBACK');
+ let idx=0;const ids=[S1,S2,P1];
+ const enabled=script.replaceAll('00000000-0000-0000-0000-000000000000',()=>ids[idx++]).replace('NOT_CONFIRMED','DEDICATED_SYNTHETIC_PROJECT_CONFIRMED');
+ await db.exec(enabled);
+ await login(db,P1);
+ assert.deepEqual((await value(db,'SELECT bzs_simulator_scope() AS value')).sellers,['sim-clay','sim-textile']);
+ assert.equal((await sim(db,'catalogue')).records[0].name,'TEST clay pot');
+ await db.exec('RESET ROLE');
+ await assert.rejects(db.exec(enabled),/empty commerce staging database/);await db.exec('ROLLBACK');
+ await login(db,S1);assert.equal((await value(db,'SELECT bzs_catalogue() AS value')).length,1);
+});
+
+test('simulator: actual publication results, partner-reported statement correction and seller-owned support',async t=>{
+ const db=await simFixture();t.after(()=>db.close());await db.exec('UPDATE bzs_private.simulator_settings SET enabled=TRUE');
+ // Simulate precisely a pending event already created by the real merchant
+ // publication path. Its receipt/media validation is independently exercised
+ // in the existing private Storage bridge test, not bypassed for actual users.
+ await db.exec("UPDATE bzs_private.commerce_products SET status='SUBMISSION_PENDING',external_id=NULL WHERE seller_id='sim-clay'; INSERT INTO bzs_private.commerce_outbox(event_id,seller_id,partner_id,kind,entity_id,payload_json,state,created_at) VALUES ('sim-event','sim-clay','sim-market','PUBLISH','pot','{}','PENDING',bzs_private.utc_stamp())");
+ await login(db,SIM_P);
+ const visibility={event_id:'sim-event',visible:true,outcome:'ACCEPTED',external_id:'sim-published'};
+ await assert.rejects(sim(db,'visibility_result',{target:'pot',key:'sim-real-ref',body:{...visibility,external_id:'real-network-ref'}}),/INVALID_COMMAND/);
+ const accepted=await sim(db,'visibility_result',{target:'pot',key:'sim-accept',body:visibility});
+ assert.equal(accepted.status,'SUBMISSION_ACCEPTED');
+ const order='sim-statement-order',orderBody={order_id:order,lines:[{catalog_id:'pot',quantity:1,unit_price_paise:15025}]};
+ await assert.rejects(sim(db,'reserve',{key:'sim-not-visible',body:orderBody}),/PRODUCT_NOT_VISIBLE/);
+ const visible=await sim(db,'visibility_result',{target:'pot',key:'sim-visible',body:{...visibility,outcome:'VISIBLE'}});
+ assert.equal(visible.status,'VISIBLE');
+ await sim(db,'reserve',{key:'sim-reserve',body:orderBody});
+ await login(db,SIM_S);
+ await sellerAction(db,'accept',order,{expected_revision:1,action:'accept'});
+ await sellerAction(db,'pack',order,{expected_revision:2,action:'pack'});
+ const ticket=await supportOpen(db,'support-fixture',{category:'pickup',summary:'Synthetic delivery issue',order_id:order});
+ await login(db,SIM_P);
+ await sim(db,'order_event',{target:order,key:'sim-handoff',body:{expected_revision:3,event:'handoff'}});
+ await sim(db,'order_event',{target:order,key:'sim-deliver',body:{expected_revision:4,event:'deliver'}});
+ const statement={statement_ref:'sim-first',expected_statement_revision:0,lines:[{reference:'sim-merch',kind:'MERCHANDISE',amount_paise:15025}],reported_payout_paise:14925,payout_ref:'sim-reported'};
+ await assert.rejects(sim(db,'statement',{target:order,key:'sim-invalid-statement',body:{...statement,payout_ref:'real-bank-reference'}}),/INVALID_COMMAND/);
+ const reported=await sim(db,'statement',{target:order,key:'sim-report',body:statement});assert.equal(reported.status,'PARTNER_REPORTED_MISMATCH');
+ const corrected=await sim(db,'statement',{target:order,key:'sim-correct',body:{...statement,statement_ref:'sim-second',expected_statement_revision:1,reported_payout_paise:15025,payout_ref:'sim-corrected'}});
+ assert.equal(corrected.status,'PARTNER_REPORTED_MATCH');assert.equal(corrected.bank_verified,undefined);
+ await sim(db,'support_action',{target:ticket.case_id,key:'sim-ack',body:{expected_revision:1,action:'acknowledge'}});
+ await sim(db,'support_action',{target:ticket.case_id,key:'sim-propose',body:{expected_revision:2,action:'propose_resolution',note:'Synthetic fix'}});
+ await assert.rejects(sim(db,'support_action',{target:ticket.case_id,key:'sim-illegal-close',body:{expected_revision:3,action:'accept_resolution'}}),/INVALID_SUPPORT_TRANSITION/);
+ await login(db,SIM_S);
+ assert.equal((await supportSeller(db,ticket.case_id,'close',{expected_revision:3,action:'accept_resolution'})).state,'CLOSED');
+ assert.equal((await value(db,'SELECT bzs_earnings() AS value'))[0].status,'PARTNER_REPORTED_MATCH');
 });

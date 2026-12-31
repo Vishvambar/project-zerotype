@@ -1,0 +1,45 @@
+# BaazarSetu marketplace test lab
+
+**Purpose:** operate simulated buyers, partner/logistics events and settlement reports while the seller uses the real native BaazarSetu workflow. This is a staging-only tool, not an independent fake marketplace and not an actual ONDC connection.
+
+## Setup when you have an isolated Supabase staging project
+
+1. Apply the existing additive migrations including `202612310013_simulator_guard.sql` to an **empty dedicated test project**, never production. Deploy the existing merchant Edge API using the steps in [the Supabase README](../README.md). No real users or credentials are part of this repository.
+2. Create three synthetic email/password Auth test users: seller clay, seller textile, and partner operator. Copy only their Auth UUIDs to a local copy of [seed-staging.sql](seed-staging.sql). Read the file, replace three placeholder UUIDs and explicitly confirm the isolated project. Run once in that project's SQL editor. It refuses occupied commerce databases. Migration alone never enables simulation.
+3. On your laptop from the cloned repo:
+   ```bash
+   python3 -m http.server 8767 --bind 127.0.0.1 --directory supabase/simulator
+   ```
+   Open **http://127.0.0.1:8767/**. Supply the dedicated staging project URL, publishable/anon key and synthetic **partner** login. The panel uses Auth and the narrow simulator RPC; no private backend/service-role keys. Password is cleared and access token only lives in memory.
+4. On your Android phone, install the separately authorized `supabase-merchant` build for the same project, and sign in with the synthetic **seller** credentials. The current older pilot APK does not include this new mode. A staging APK must be built explicitly after project setup. Do not share authentication credentials in chat or Git.
+5. For AI listing tests, run Kaggle AI with the private delegated verifier and required secure configuration; set the fixed staging AI origin server-side. No seller or partner credentials go to Kaggle.
+
+Why not host the panel directly from an Edge Function? [Supabase's official limits](https://supabase.com/docs/guides/functions/limits) state that GET HTML on the default shared domain is rewritten to plain text. This static companion runs locally with no new hosting account, additional domain or paid service. The phone still talks to the actual hosted staging backend.
+
+## Manual workflow checklist
+
+| Step | Test-lab action | Expected result in seller app |
+|---|---|---|
+| 1. Catalogue | Select fixture seller; refresh. Two pre-seeded test catalogues are clearly marked TEST (commerce-only, not a real AI approval). | Exactly the corresponding seller's own stock and price. |
+| 2. Listing | Create real test listing via phone and approve price; request publication. Select pending PUBLISH, prepare and send ACCEPTED. Then VISIBLE, separately. | Pending, accepted, then visible; never confuse network acceptance with visibility. |
+| 3. New order | Pick a visible product, quantity, prepare **New buyer order**, inspect exact paise, send. | New RESERVED order; available stock drops, stock cannot oversell. |
+| 4. Seller actions | Accept and pack in app; refresh simulator; select order. | ACCEPTED/PACKED revision changes, not automatically done by simulator. |
+| 5. Delivery | Send handoff then delivery with current revisions. | HANDED_OVER then DELIVERED; reservation and stock conserved. |
+| 6. Partial cancel | On a fresh eligible order, request item cancel for one unit. Confirm or reject case separately. | Pending request, then exact cancellation quantity; non-cancelled units remain. |
+| 7. Return | On delivered order request return, mark received. Inspect in app (sellable 0 for damage, 1 for resale). Complete only after inspection. | Damaged unit not restocked, sellable units restored, current order/report state consistent. |
+| 8. Statements | Prepare synthetic matched/mismatched statement; explicitly inspect generated lines. | Partner-reported match/mismatch, not proof of bank payout. Correct with next statement revision. |
+| 9. Support | Open ticket in app; select and acknowledge, propose resolution; seller accepts in app. | Real staged case progression; only seller closes. |
+| 10. Failures | Toggle lost acknowledgment or delay; replay exact command. Race two buyers for remaining stock. Modify revision, amount, quantity after preparing to test denial. | No duplicate order/stock decrement; exactly one competing reservation succeeds; stale or invalid commands rejected. No real network is involved. |
+| 11. Isolation | Switch to other synthetic seller and refresh; sign into the separate seller account on phone. | Correct independent catalogue, orders and cases. Operator cannot inject an unmarked seller. |
+| 12. AI unavailable | Separately pause the staging Kaggle demo (only when personally running it), retry listing in phone; restart/reconnect. | Existing approved products remain accessible; AI calls fail/retry explicitly. The panel does not spoof AI output or switch production routing. |
+
+The panel's **Start fresh scenario ID** clears the command/replay controls, generates a new idempotency key and retains prior records. For a new stock run, adjust the synthetic stock via the seller app, respecting reserved units. No destructive reset button: the audit trail must survive and no real data can be erased. For completely fresh fixture data initialize a separate disposable staging database only with explicit authorization. The browser panel displays the first 100 records per collection and checks `operations` for total pending events and reservation mismatches. It does not silently advance seller decisions.
+
+## Implementation and evidence
+
+- Database opt-in defaults disabled. Distinct prefix-constrained fixture enrollment binds authenticated partner to test sellers. It denies ordinary partner/seller users, anonymous users, nonfixture vendor IDs, mixed real/fixture assignments, unknown actions, direct enrollment changes, and non-synthetic mutation identifiers.
+- Each allowed operation delegates to the exact existing commerce RPC within the same transaction, retaining actor, revision, stock, money, idempotency and audit validation. No full CRUD, impersonation, privileged browser key, real payments, outbound SNP/BAP calls or unscoped reset.
+- The browser UI uses the staging project Auth then verifies `bzs_simulator_scope`; no localStorage, passwords in logs, account signup or production URL.
+- Local SQL and service tests exercise real persisted staged catalogue/order state through the simulator, including deny, exact replay, insufficient stock, premature delivery, partial cancel, damaged return, owner isolation, disabled gate.
+- Delay is a deliberate 0–30 second client-side delay; acknowledgment-loss sim hides a completed response, then resends the exact body/key. Latency shown is measured HTTP round trip; not benchmarked GPU inference.
+- Mocked browser transport and actual SQL semantics are separate checks. They do not establish hosted project, physical device, genuine GPU, external partner or production certification results.

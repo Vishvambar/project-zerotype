@@ -154,3 +154,7 @@ PostgREST, Edge and Storage with synthetic inputs. Feature-branch Actions
 test only; the legacy APK remains unchanged until the owner requests a
 new build. The AI GPU remains a temporary test dependency; do not put real
 sellers on an ephemeral Kaggle tunnel.
+
+## Test-only interactive marketplace simulator
+
+The [simulator companion](simulator/README.md) lets an operator drive synthetic partner events against the same isolated staged database as the real mobile app. See the explicit setup, non-destructive fresh-scenario workflow, and manual test checklist. It remains disabled by default; staging project setup and a subsequent authorized APK are required for physical phone testing.

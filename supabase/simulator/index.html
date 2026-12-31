@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://*.supabase.co; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>BaazarSetu | Test marketplace</title><link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header><div class="wordmark">BAAZARSETU <span>TEST LAB</span></div><h1>Marketplace simulator</h1><p>Operate a synthetic buyer and delivery partner while testing the actual seller app.</p><div class="warning">TEST ONLY · No real orders, money, ONDC submissions or seller records.</div></header>
+<main>
+<section id="login" class="card"><h2>Connect isolated staging</h2>
+<form id="loginForm">
+<label>Staging Supabase URL<input id="project" placeholder="https://project-ref.supabase.co" type="url" required autocomplete="off"></label>
+<label>Public publishable / anon key<input id="pubkey" required autocomplete="off" placeholder="sb_publishable_…"></label>
+<label>Synthetic partner email<input id="email" type="email" required autocomplete="off"></label>
+<label>Partner password<input id="password" type="password" required autocomplete="off"></label>
+<label class="check"><input type="checkbox" id="confirm" required> I am using a dedicated test project and synthetic partner account.</label>
+<button type="submit">Connect to simulator</button><p class="muted">The separate seller account signs in to the Android app. Credentials stay in this tab's memory; refresh requires signing in again.</p>
+</form></section>
+<section id="workspace" hidden>
+<div class="card toolbar"><div><label for="seller">Synthetic seller</label><select id="seller"></select></div><button id="refresh">Refresh from actual database</button><button id="logout" class="secondary">Sign out</button></div>
+<div class="metrics"><article><small>Visible products</small><strong id="productCount">—</strong></article><article><small>Orders in page</small><strong id="orderCount">—</strong></article><article><small>Pending partner events</small><strong id="eventCount">—</strong></article><article><small>Reconciliation issues</small><strong id="issues">—</strong></article></div>
+<div class="columns">
+<section class="card"><h2>Catalogue</h2><p class="muted">Select a product for a simulated buyer order.</p><div id="catalogue" class="records"></div></section>
+<section class="card"><h2>Orders</h2><p class="muted">Select an order. Accept and pack it in the actual seller app first.</p><div id="orders" class="records"></div></section>
+<section class="card"><h2>Pending network events</h2><div id="events" class="records"></div></section>
+<section class="card"><h2>Support cases</h2><div id="support" class="records"></div></section>
+</div>
+<section class="card"><h2>Scenario controls</h2><p class="muted">Commands call the same commerce RPCs that the phone reads. Select a record, choose a scenario and inspect the exact request before sending. Wrong revisions and repeat commands are useful negative tests.</p>
+<div class="grid"><label>Scenario<select id="preset">
+<option value="reserve">New buyer order</option><option value="accept_listing">Partner accepts listing</option><option value="visible_listing">Listing becomes visible</option><option value="reject_listing">Partner rejects listing</option><option value="unlist">Confirm unlisting</option><option value="handoff">Parcel handed over</option><option value="deliver">Parcel delivered</option><option value="cancel_request">Buyer requests partial cancellation</option><option value="cancel_confirm">Confirm cancellation</option><option value="cancel_reject">Reject cancellation</option><option value="return_request">Buyer requests return</option><option value="return_received">Returned parcel received</option><option value="return_complete">Complete inspected return</option><option value="return_reject">Reject return</option><option value="settlement_match">Synthetic statement matches</option><option value="settlement_mismatch">Synthetic statement mismatch</option><option value="support_ack">Acknowledge support case</option><option value="support_propose">Propose resolution</option><option value="ack_event">Acknowledge non-publication event</option></select></label>
+<label>Quantity<input id="quantity" type="number" min="1" max="100" value="1"></label>
+<label>Prepared product<select id="productChoice"></select></label><label>Selected order<select id="orderChoice"></select></label>
+<label>Selected event<select id="eventChoice"></select></label><label>Support case<select id="supportChoice"></select></label>
+<label>Cancellation/return case<select id="caseChoice"></select></label><label>Reason<input id="reason" value="Synthetic test scenario" maxlength="150"></label></div>
+<button id="prepare" class="secondary">Prepare scenario</button><button id="fresh" class="secondary">Start fresh scenario ID (keeps old audit)</button>
+<hr><div class="grid"><label>RPC action<select id="action"></select></label><label>Target ID<input id="target" autocomplete="off"></label><label>Case ID<input id="caseId" autocomplete="off"></label><label>Idempotency key<input id="key" autocomplete="off"></label></div>
+<label>Request JSON<textarea id="body" rows="8" spellcheck="false">{}</textarea></label>
+<label>Simulated partner delay (seconds)<input id="delay" type="number" min="0" max="30" value="0"></label>
+<label class="check"><input type="checkbox" id="drop"> Simulate lost acknowledgment after the server processed the request.</label>
+<div class="buttons"><button id="send">Send synthetic event</button><button id="replay" class="secondary" disabled>Replay exact last request</button><button id="race" class="secondary">Race two buyers for remaining stock</button></div>
+<p id="result" role="status" aria-live="polite"></p><pre id="output"></pre></section>
+<section class="card"><h2>Read-only diagnostics</h2><p class="muted">Latest actual seller-side ledger state visible to this assigned test partner; first 100 records per list. No simulated payment verification.</p><pre id="diagnostics"></pre></section>
+</section>
+<p id="status" role="status" aria-live="polite"></p>
+</main><footer>Testing on synthetic fixtures does not establish production readiness, actual payment settlement or ONDC certification.</footer><script type="module" src="panel.mjs"></script>
+</body></html>

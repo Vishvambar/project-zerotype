@@ -46,7 +46,7 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
  $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
  INSERT INTO auth.users VALUES ('${S}'),('${P}');`);
- for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql']) {
+ for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql','202612310013_simulator_guard.sql']) {
   await setup.query(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
  }
  await setup.query(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1');
@@ -125,5 +125,37 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
  const served=(await workers[0].query("SELECT bzs_trusted_partner_asset($1::uuid,'s1',$2) AS value",[P,prepared.prepared_asset.asset_id])).rows[0].value;
  assert.equal(served.object_key,plan.object_key);
  await assert.rejects(seller.query("SELECT bzs_trusted_media_plan($1::uuid,'native-new',1,'attack')",[S]),/permission denied/);
+ // Test simulator gate on real PostgreSQL, same private schema as mobile reads.
+ const SS='77777777-7777-4777-8777-777777777777',SP='88888888-8888-4888-8888-888888888888';
+ await setup.query(`INSERT INTO auth.users VALUES ('${SS}'),('${SP}');
+ INSERT INTO bzs_private.commerce_enrollments VALUES ('sim-native','sim-market');
+ INSERT INTO bzs_private.seller_principals(user_id,seller_id) VALUES ('${SS}','sim-native');
+ INSERT INTO bzs_private.partner_principals(user_id,partner_id) VALUES ('${SP}','sim-market');
+ INSERT INTO bzs_private.simulator_fixtures VALUES ('sim-native','sim-market');
+ INSERT INTO bzs_private.commerce_products(seller_id,catalog_id,partner_id,receipt_json,receipt_hash,source_session_id,source_revision,draft_version,name,description,category,domain_code,unit_price_paise,on_hand,status,external_id)
+ VALUES ('sim-native','sim-pot','sim-market','{"final_price_inr":150.25}','sim-hash','sim-session',1,1,'Synthetic pot','Fixture','Pottery','ONDC:RET16',15025,2,'VISIBLE','sim-ext');`);
+ const simOperator=await connect(database);connections.push(simOperator);await setUser(simOperator,SP);
+ await assert.rejects(simOperator.query('SELECT bzs_simulator_scope()'),/SIMULATOR_DISABLED/);
+ await setup.query('UPDATE bzs_private.simulator_settings SET enabled=TRUE');
+ const scope=(await simOperator.query('SELECT bzs_simulator_scope() AS value')).rows[0].value;
+ assert.deepEqual(scope.sellers,['sim-native']);
+ await assert.rejects(simOperator.query("SELECT bzs_simulator_action('s1','orders',null,null,null,'{}')"),/SIMULATOR_FIXTURE_REQUIRED/);
+ const cmd={order_id:'sim-native-order',lines:[{catalog_id:'sim-pot',quantity:1,unit_price_paise:15025}]};
+ const simReserve=()=>simOperator.query("SELECT bzs_simulator_action('sim-native','reserve',null,null,'sim-native-cmd',$1::jsonb) AS value",[JSON.stringify(cmd)]);
+ const simFirst=(await simReserve()).rows[0].value;
+ assert.equal(simFirst.state,'RESERVED');assert.deepEqual((await simReserve()).rows[0].value,simFirst);
+ const simSeller=await connect(database);connections.push(simSeller);await setUser(simSeller,SS);
+ assert.equal((await simSeller.query("SELECT bzs_get_order('sim-native-order') AS value")).rows[0].value.state,'RESERVED');
+ assert.equal((await simSeller.query("SELECT bzs_get_product('sim-pot') AS value")).rows[0].value.reserved,1);
+ const raceOperators=await Promise.all([connect(database),connect(database)]);connections.push(...raceOperators);
+ await Promise.all(raceOperators.map(c=>setUser(c,SP)));
+ const simRace=await Promise.allSettled(raceOperators.map((c,i)=>c.query("SELECT bzs_simulator_action('sim-native','reserve',null,null,$1,$2::jsonb) AS value",['sim-race-'+i,JSON.stringify({order_id:'sim-race-order-'+i,lines:[{catalog_id:'sim-pot',quantity:1,unit_price_paise:15025}]})])));
+ assert.equal(simRace.filter(x=>x.status==='fulfilled').length,1);
+ assert.match(simRace.find(x=>x.status==='rejected').reason.message,/INSUFFICIENT_STOCK/);
+ assert.equal((await simSeller.query("SELECT bzs_get_product('sim-pot') AS value")).rows[0].value.reserved,2);
+
+ await setup.query('UPDATE bzs_private.simulator_settings SET enabled=FALSE');
+ await assert.rejects(simReserve(),/SIMULATOR_DISABLED/);
+
 
 });
