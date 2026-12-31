@@ -1,0 +1,996 @@
+"""CPU-only commerce contract tests with synthetic sellers and partner events."""
+
+from __future__ import annotations
+
+import io
+import sqlite3
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from app.commerce import (
+    CommerceError,
+    CommerceStore,
+    OrderLine,
+    StatementLine,
+    price_to_paise,
+)
+from app.routes.commerce_routes import PartnerIdentity, SellerIdentity, commerce_router
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.testclient import TestClient
+from PIL import Image, PngImagePlugin
+
+
+def receipt(seller="s1", catalog="pot", stock=5, price=150.25):
+    """Match the real private AI receipt's known fields; no real seller data."""
+    return {
+        "catalog_id": catalog,
+        "seller_id": seller,
+        "session_revision": 3,
+        "draft_version": 4,
+        "status": "LOCAL_LISTING_SAVED",
+        "external_marketplace_status": "NOT_SUBMITTED",
+        "product_name": "Clay pot",
+        "description_en": "Handmade clay pot",
+        "category": "Pottery & Claycraft",
+        "domain_code": "ONDC:RET16",
+        "final_price_inr": price,
+        "stock_count": stock,
+        "field_provenance": {"description_en": "test-fixture"},
+        "studio_image_url": "/private/fixture/prepared.png",
+        "materials": ["Clay"],
+    }
+
+
+def prepared_png(*, color="brown", metadata=False):
+    """Small actual image bytes generated solely for CPU contract tests."""
+    output = io.BytesIO()
+    image = Image.new("RGB", (40, 40), color)
+    info = None
+    if metadata:
+        info = PngImagePlugin.PngInfo()
+        info.add_text("location", "synthetic private marker")
+    image.save(output, format="PNG", pnginfo=info)
+    return output.getvalue()
+
+
+def line(catalog="pot", quantity=1, price=15025):
+    """Build an exact quoted order line in integer paise."""
+    return OrderLine(catalog_id=catalog, quantity=quantity, unit_price_paise=price)
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / "commerce.sqlite3"
+        self.store = CommerceStore(self.path, {"s1": "p1", "s2": "p2"})
+        self.serial = 0
+
+    def key(self):
+        """New idempotency key for distinct test commands."""
+        self.serial += 1
+        return f"command-{self.serial}"
+
+    def import_receipt(self, seller, data, key):
+        return self.store.import_receipt(
+            seller,
+            data,
+            key,
+            session_id=f"fixture-{data.get('catalog_id', 'none')}-{seller}",
+        )
+
+    def product(self, catalog="pot", seller="s1"):
+        """Read one product from its authenticated seller scope."""
+        return next(
+            p for p in self.store.list_products(seller) if p["catalog_id"] == catalog
+        )
+
+    def stage(self, product, seller="s1"):
+        return self.store.stage_prepared_media(
+            seller,
+            product["catalog_id"],
+            product["revision"],
+            product["receipt_hash"],
+            prepared_png(),
+            self.key(),
+        )
+
+    def visible(self, catalog="pot", stock=5, seller="s1", partner="p1"):
+        """Import a receipt then simulate explicit partner visibility confirmation."""
+        product = self.import_receipt(
+            seller, receipt(seller, catalog, stock), self.key()
+        )
+        product = self.stage(product, seller)
+        queued = self.store.request_visibility(
+            seller, catalog, product["revision"], True, self.key()
+        )
+        return self.store.visibility_result(
+            seller,
+            partner,
+            catalog,
+            queued["event_id"],
+            True,
+            "VISIBLE",
+            f"ext-{catalog}-{seller}",
+            self.key(),
+        )
+
+    def reserve(self, order="order1", qty=2):
+        """Reserve the pot for a simulated partner order."""
+        return self.store.reserve_order(
+            "s1", "p1", order, [line(quantity=qty)], self.key()
+        )
+
+    def seller_action(self, order, action, reason=None):
+        return self.store.seller_order_action(
+            "s1", order["order_id"], order["revision"], action, self.key(), reason
+        )
+
+    def partner_event(self, order, event, **kwargs):
+        return self.store.partner_order_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            order["revision"],
+            event,
+            self.key(),
+            **kwargs,
+        )
+
+    def raises(self, code, callable_, *args, **kwargs):
+        """Assert an exact safe domain error, not just any exception."""
+        with self.assertRaises(CommerceError) as error:
+            callable_(*args, **kwargs)
+        self.assertEqual(error.exception.code, code)
+
+    def test_receipt_content_owner_and_exact_money(self):
+        original = self.import_receipt("s1", receipt(), "receipt-1")
+        self.assertEqual(original["unit_price_paise"], 15025)
+        self.assertEqual(original["status"], "LOCAL_APPROVED")
+        self.assertEqual(original["available"], 5)
+        self.assertNotIn("receipt_json", original)
+        self.raises(
+            "RECEIPT_NOT_AUTHORIZED", self.import_receipt, "s2", receipt(), self.key()
+        )
+        for bad in (0, -1, 10.001, float("inf"), True):
+            self.raises("INVALID_PRICE", price_to_paise, bad)
+        invalid = receipt()
+        invalid["status"] = "NEEDS_INPUT"
+        self.raises(
+            "INVALID_APPROVED_RECEIPT", self.import_receipt, "s1", invalid, self.key()
+        )
+        invalid = receipt()
+        del invalid["stock_count"]
+        self.raises(
+            "INVALID_APPROVED_RECEIPT", self.import_receipt, "s1", invalid, self.key()
+        )
+
+    def test_replay_conflict_and_no_stock_reset(self):
+        original = self.import_receipt("s1", receipt(), "import")
+        modified = self.store.adjust_stock(
+            "s1", "pot", original["revision"], 9, "stock"
+        )
+        self.assertEqual(self.import_receipt("s1", receipt(), "import"), original)
+        self.assertEqual(self.import_receipt("s1", receipt(), self.key()), modified)
+        self.assertEqual(self.product()["on_hand"], 9)
+        self.raises(
+            "IDEMPOTENCY_CONFLICT",
+            self.import_receipt,
+            "s1",
+            receipt(price=200),
+            "import",
+        )
+        self.raises(
+            "RECEIPT_ALREADY_IMPORTED_EDIT_REQUIRED",
+            self.import_receipt,
+            "s1",
+            receipt(price=200),
+            self.key(),
+        )
+        self.raises(
+            "STALE_REVISION",
+            self.store.adjust_stock,
+            "s1",
+            "pot",
+            original["revision"],
+            8,
+            self.key(),
+        )
+
+    def test_visibility_requires_matching_partner_and_event(self):
+        product = self.import_receipt("s1", receipt(), self.key())
+        self.raises(
+            "PREPARED_MEDIA_REQUIRED",
+            self.store.request_visibility,
+            "s1",
+            "pot",
+            product["revision"],
+            True,
+            self.key(),
+        )
+        product = self.stage(product)
+        queue = self.store.request_visibility(
+            "s1", "pot", product["revision"], True, "publish"
+        )
+        self.assertEqual(queue["product"]["status"], "SUBMISSION_PENDING")
+        self.assertEqual(
+            queue,
+            self.store.request_visibility(
+                "s1", "pot", product["revision"], True, "publish"
+            ),
+        )
+        self.raises(
+            "PRODUCT_NOT_VISIBLE",
+            self.store.reserve_order,
+            "s1",
+            "p1",
+            "early",
+            [line()],
+            self.key(),
+        )
+        self.raises(
+            "NOT_FOUND_OR_NOT_AUTHORIZED",
+            self.store.visibility_result,
+            "s1",
+            "p2",
+            "pot",
+            queue["event_id"],
+            True,
+            "VISIBLE",
+            "ext",
+            self.key(),
+        )
+        self.raises(
+            "VISIBILITY_RESULT_REQUIRED",
+            self.store.acknowledge_event,
+            "s1",
+            "p1",
+            queue["event_id"],
+            self.key(),
+        )
+        self.raises(
+            "EVENT_NOT_PENDING",
+            self.store.visibility_result,
+            "s1",
+            "p1",
+            "pot",
+            "incorrect",
+            True,
+            "VISIBLE",
+            "ext",
+            self.key(),
+        )
+        self.raises(
+            "EXTERNAL_ID_REQUIRED",
+            self.store.visibility_result,
+            "s1",
+            "p1",
+            "pot",
+            queue["event_id"],
+            True,
+            "VISIBLE",
+            None,
+            self.key(),
+        )
+        intermediate = self.store.visibility_result(
+            "s1", "p1", "pot", queue["event_id"], True, "ACCEPTED", "ext", "accepted"
+        )
+        self.assertEqual(intermediate["status"], "SUBMISSION_ACCEPTED")
+        self.raises(
+            "PRODUCT_NOT_VISIBLE",
+            self.store.reserve_order,
+            "s1",
+            "p1",
+            "not-visible",
+            [line()],
+            self.key(),
+        )
+        self.raises(
+            "EXTERNAL_ID_CONFLICT",
+            self.store.visibility_result,
+            "s1",
+            "p1",
+            "pot",
+            queue["event_id"],
+            True,
+            "VISIBLE",
+            "different",
+            self.key(),
+        )
+        accepted = self.store.visibility_result(
+            "s1", "p1", "pot", queue["event_id"], True, "VISIBLE", "ext", "confirm"
+        )
+        self.assertEqual(accepted["status"], "VISIBLE")
+        self.assertEqual(
+            self.store.visibility_result(
+                "s1", "p1", "pot", queue["event_id"], True, "VISIBLE", "ext", "confirm"
+            ),
+            accepted,
+        )
+        self.assertEqual(self.store.pending_events("s1", "p1"), [])
+
+    def test_actual_prepared_media_bound_to_receipt_and_not_shared_early(self):
+        p = self.import_receipt("s1", receipt(), self.key())
+        self.raises(
+            "INVALID_PREPARED_IMAGE",
+            self.store.stage_prepared_media,
+            "s1",
+            "pot",
+            p["revision"],
+            p["receipt_hash"],
+            b"not an image",
+            self.key(),
+        )
+        self.raises(
+            "PREPARED_IMAGE_METADATA_REQUIRES_REVIEW",
+            self.store.stage_prepared_media,
+            "s1",
+            "pot",
+            p["revision"],
+            p["receipt_hash"],
+            prepared_png(metadata=True),
+            self.key(),
+        )
+        self.raises(
+            "MEDIA_RECEIPT_MISMATCH",
+            self.store.stage_prepared_media,
+            "s1",
+            "pot",
+            p["revision"],
+            "wrong",
+            prepared_png(),
+            self.key(),
+        )
+        staged = self.stage(p)
+        asset = staged["prepared_asset"]["asset_id"]
+        self.raises("ASSET_NOT_AUTHORIZED", self.store.partner_asset, "s1", "p1", asset)
+        self.raises(
+            "PREPARED_IMAGE_ALREADY_BOUND",
+            self.store.stage_prepared_media,
+            "s1",
+            "pot",
+            staged["revision"],
+            staged["receipt_hash"],
+            prepared_png(color="red"),
+            self.key(),
+        )
+        q = self.store.request_visibility(
+            "s1", "pot", staged["revision"], True, self.key()
+        )
+        self.assertEqual(
+            self.store.partner_asset("s1", "p1", asset), (prepared_png(), "image/png")
+        )
+        self.raises(
+            "NOT_FOUND_OR_NOT_AUTHORIZED", self.store.partner_asset, "s1", "p2", asset
+        )
+        payload = self.store.pending_events("s1", "p1")[0]["payload"]
+        self.assertNotIn("source_session_id", payload)
+        self.assertNotIn("receipt_hash", payload)
+        self.assertNotIn("studio_image_url", payload)
+        self.store.visibility_result(
+            "s1", "p1", "pot", q["event_id"], True, "REJECTED", None, self.key()
+        )
+        self.raises("ASSET_NOT_AUTHORIZED", self.store.partner_asset, "s1", "p1", asset)
+
+    def test_rejection_and_unlist_do_not_destroy_order(self):
+        p = self.visible()
+        order = self.reserve()
+        p = self.product()
+        intent = self.store.request_visibility(
+            "s1", "pot", p["revision"], False, self.key()
+        )
+        self.assertEqual(intent["product"]["status"], "UNLIST_PENDING")
+        self.raises(
+            "PRODUCT_NOT_VISIBLE",
+            self.store.reserve_order,
+            "s1",
+            "p1",
+            "new",
+            [line()],
+            self.key(),
+        )
+        p = self.store.visibility_result(
+            "s1", "p1", "pot", intent["event_id"], False, "UNLISTED", None, self.key()
+        )
+        self.assertEqual(p["status"], "UNLISTED")
+        self.assertEqual(self.store.list_orders("s1")[0], order)
+        self.assertEqual(p["reserved"], 2)
+        # An existing order can still be fulfilled after unlisting.
+        order = self.seller_action(order, "accept")
+        order = self.seller_action(order, "pack")
+        self.assertEqual(self.partner_event(order, "handoff")["state"], "HANDED_OVER")
+
+    def test_multi_line_rollback_and_quote_price(self):
+        self.visible("pot", 5)
+        self.visible("bowl", 1)
+        self.raises(
+            "INSUFFICIENT_STOCK",
+            self.store.reserve_order,
+            "s1",
+            "p1",
+            "bad",
+            [line("pot", 2), line("bowl", 2)],
+            self.key(),
+        )
+        self.assertEqual(self.product("pot")["reserved"], 0)
+        self.assertEqual(self.product("bowl")["reserved"], 0)
+        self.assertEqual(self.store.list_orders("s1"), [])
+        self.raises(
+            "QUOTE_PRICE_CHANGED",
+            self.store.reserve_order,
+            "s1",
+            "p1",
+            "wrong",
+            [line("pot", 1, 15000)],
+            self.key(),
+        )
+        self.raises(
+            "INVALID_ORDER_LINES",
+            self.store.reserve_order,
+            "s1",
+            "p1",
+            "duplicate",
+            [line("pot"), line("pot")],
+            self.key(),
+        )
+        booked = self.store.reserve_order(
+            "s1", "p1", "good", [line("pot", 2), line("bowl")], "reserve"
+        )
+        self.assertEqual(booked["merchandise_total_paise"], 45075)
+        self.assertEqual(
+            self.store.reserve_order(
+                "s1", "p1", "good", [line("bowl"), line("pot", 2)], "reserve"
+            ),
+            booked,
+        )
+        self.assertEqual(self.product("pot")["reserved"], 2)
+        self.assertEqual(self.product("bowl")["reserved"], 1)
+        self.raises(
+            "ORDER_ALREADY_EXISTS",
+            self.store.reserve_order,
+            "s1",
+            "p1",
+            "good",
+            [line("pot")],
+            self.key(),
+        )
+
+    def test_concurrent_reservations_no_oversell(self):
+        self.visible(stock=5)
+
+        def reserve(index):
+            try:
+                return self.store.reserve_order(
+                    "s1", "p1", f"race-{index}", [line(quantity=4)], f"race-{index}"
+                )["state"]
+            except CommerceError as exc:
+                return exc.code
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(reserve, range(8)))
+        self.assertEqual(outcomes.count("RESERVED"), 1)
+        self.assertEqual(outcomes.count("INSUFFICIENT_STOCK"), 7)
+        self.assertEqual(self.product()["available"], 1)
+
+    def test_cancel_requested_releases_only_on_partner_ack(self):
+        self.visible()
+        order = self.reserve()
+        self.raises(
+            "STOCK_BELOW_RESERVED",
+            self.store.adjust_stock,
+            "s1",
+            "pot",
+            self.product()["revision"],
+            1,
+            self.key(),
+        )
+        order = self.seller_action(order, "request_cancel", "Seller unavailable")
+        self.assertTrue(order["cancel_requested"])
+        self.assertEqual(self.product()["reserved"], 2)
+        self.raises("CANCELLATION_PENDING", self.seller_action, order, "accept")
+        order = self.partner_event(order, "cancel_rejected", reason="Buyer declined")
+        self.assertFalse(order["cancel_requested"])
+        order = self.seller_action(order, "accept")
+        cancelled = self.store.partner_order_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            order["revision"],
+            "cancel",
+            "cancel-ack",
+            reason="Buyer cancelled",
+        )
+        self.assertEqual(cancelled["state"], "CANCELLED")
+        self.assertEqual(self.product()["reserved"], 0)
+        self.assertEqual(self.product()["on_hand"], 5)
+        self.assertEqual(
+            self.store.partner_order_event(
+                "s1",
+                "p1",
+                order["order_id"],
+                order["revision"],
+                "cancel",
+                "cancel-ack",
+                reason="Buyer cancelled",
+            ),
+            cancelled,
+        )
+        self.assertEqual(self.product()["on_hand"], 5)
+
+    def test_order_fulfillment_return_and_immutable_price(self):
+        self.visible(stock=5)
+        order = self.reserve()
+        self.raises("INVALID_ORDER_TRANSITION", self.partner_event, order, "deliver")
+        order = self.seller_action(order, "accept")
+        order = self.seller_action(order, "pack")
+        order = self.partner_event(order, "handoff")
+        self.assertEqual(
+            (self.product()["on_hand"], self.product()["reserved"]), (3, 0)
+        )
+        self.raises(
+            "INVALID_ORDER_TRANSITION",
+            self.partner_event,
+            order,
+            "cancel",
+            reason="Late",
+        )
+        order = self.partner_event(order, "deliver")
+        self.assertEqual(self.product()["on_hand"], 3)
+        order = self.partner_event(order, "return_request", reason="Unwanted")
+        self.raises(
+            "INVALID_ORDER_TRANSITION", self.partner_event, order, "return_complete"
+        )
+        returned = self.store.partner_order_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            order["revision"],
+            "return_complete",
+            "return",
+            sellable_return=True,
+        )
+        self.assertEqual(returned["state"], "RETURNED")
+        self.assertEqual(self.product()["on_hand"], 5)
+        self.assertEqual(returned["merchandise_total_paise"], 30050)
+        self.assertEqual(
+            self.store.partner_order_event(
+                "s1",
+                "p1",
+                order["order_id"],
+                order["revision"],
+                "return_complete",
+                "return",
+                sellable_return=True,
+            ),
+            returned,
+        )
+        self.assertEqual(self.product()["on_hand"], 5)
+        self.raises(
+            "INVALID_ORDER_TRANSITION",
+            self.partner_event,
+            returned,
+            "return_complete",
+            sellable_return=True,
+        )
+
+    def test_damaged_return_not_restocked(self):
+        self.visible()
+        order = self.reserve()
+        for action in ("accept", "pack"):
+            order = self.seller_action(order, action)
+        for event in ("handoff", "deliver"):
+            order = self.partner_event(order, event)
+        order = self.partner_event(order, "return_request", reason="Broken")
+        order = self.partner_event(order, "return_complete", sellable_return=False)
+        self.assertEqual(order["state"], "RETURNED")
+        self.assertEqual(self.product()["on_hand"], 3)
+
+    def test_statement_history_no_invented_payout_and_exact_reconciliation(self):
+        self.visible()
+        order = self.reserve()
+        merchandise = StatementLine(
+            reference="gross", kind="MERCHANDISE", amount_paise=30050
+        )
+        fee = StatementLine(reference="fee", kind="FEE", amount_paise=-1050)
+        lines = [merchandise, fee]
+        self.assertEqual(self.store.list_earnings("s1"), [])
+        self.raises(
+            "ORDER_NOT_READY_FOR_STATEMENT",
+            self.store.report_statement,
+            "s1",
+            "p1",
+            "order1",
+            "before",
+            0,
+            lines,
+            None,
+            None,
+            self.key(),
+        )
+        order = self.seller_action(order, "accept")
+        order = self.seller_action(order, "pack")
+        order = self.partner_event(order, "handoff")
+        order = self.partner_event(order, "deliver")
+        self.raises(
+            "NOT_FOUND_OR_NOT_AUTHORIZED",
+            self.store.report_statement,
+            "s1",
+            "p2",
+            "order1",
+            "bad",
+            0,
+            lines,
+            None,
+            None,
+            self.key(),
+        )
+        self.raises(
+            "PAYOUT_REFERENCE_REQUIRED",
+            self.store.report_statement,
+            "s1",
+            "p1",
+            "order1",
+            "bad",
+            0,
+            lines,
+            29000,
+            None,
+            self.key(),
+        )
+        self.raises(
+            "STATEMENT_MERCHANDISE_MISMATCH",
+            self.store.report_statement,
+            "s1",
+            "p1",
+            "order1",
+            "bad",
+            0,
+            [fee],
+            None,
+            None,
+            self.key(),
+        )
+        first = self.store.report_statement(
+            "s1", "p1", "order1", "statement1", 0, lines, None, None, "stmt-1"
+        )
+        self.assertEqual(first["status"], "AWAITING_PARTNER_PAYOUT")
+        self.assertEqual(first["expected_net_paise"], 29000)
+        self.assertIsNone(first["reported_payout_paise"])
+        self.assertIsNone(first["variance_paise"])
+        second = self.store.report_statement(
+            "s1",
+            "p1",
+            "order1",
+            "statement2",
+            1,
+            lines,
+            28000,
+            "external-payout-1",
+            "stmt-2",
+        )
+        self.assertEqual(second["status"], "PARTNER_REPORTED_MISMATCH")
+        self.assertEqual(second["variance_paise"], -1000)
+        self.assertEqual(
+            self.store.report_statement(
+                "s1",
+                "p1",
+                "order1",
+                "statement2",
+                1,
+                list(reversed(lines)),
+                28000,
+                "external-payout-1",
+                "stmt-2",
+            ),
+            second,
+        )
+        self.raises(
+            "STALE_STATEMENT_REVISION",
+            self.store.report_statement,
+            "s1",
+            "p1",
+            "order1",
+            "statement-old",
+            1,
+            lines,
+            29000,
+            "external-payout-2",
+            self.key(),
+        )
+        third = self.store.report_statement(
+            "s1",
+            "p1",
+            "order1",
+            "statement3",
+            2,
+            lines,
+            29000,
+            "external-payout-2",
+            "stmt-3",
+        )
+        self.assertEqual(third["status"], "PARTNER_REPORTED_MATCH")
+        self.assertEqual(third["variance_paise"], 0)
+        self.assertEqual(
+            self.store.statement_history("s1", "order1"), [first, second, third]
+        )
+        self.assertEqual(self.store.list_earnings("s1"), [third])
+        self.assertEqual(self.store.list_earnings("s2"), [])
+        self.raises("ORDER_NOT_FOUND", self.store.statement_history, "s2", "order1")
+        self.assertNotIn("bank_verified", third)
+        order = self.partner_event(
+            order, "return_request", reason="Partner return request"
+        )
+        stale = self.store.list_earnings("s1")[0]
+        self.assertTrue(stale["order_changed_since_report"])
+        self.assertEqual(stale["order_state_at_report"], "DELIVERED")
+        self.assertEqual(stale["reported_payout_paise"], 29000)
+
+    def test_unknown_schema_requires_explicit_migration(self):
+        other = Path(self.directory.name) / "old.sqlite"
+        with sqlite3.connect(other) as db:
+            db.execute("CREATE TABLE commerce_products (legacy TEXT)")
+            db.execute("INSERT INTO commerce_products VALUES ('untouched')")
+        self.raises(
+            "COMMERCE_SCHEMA_MIGRATION_REQUIRED", CommerceStore, other, {"s1": "p1"}
+        )
+        with sqlite3.connect(other) as db:
+            self.assertEqual(
+                db.execute("SELECT legacy FROM commerce_products").fetchone()[0],
+                "untouched",
+            )
+        legacy = Path(self.directory.name) / "legacy.sqlite"
+        with sqlite3.connect(legacy) as db:
+            db.execute("CREATE TABLE sellers (seller_id TEXT)")
+        self.raises(
+            "COMMERCE_DEDICATED_DATABASE_REQUIRED", CommerceStore, legacy, {"s1": "p1"}
+        )
+
+    def test_scope_restart_and_ack(self):
+        self.visible(seller="s1", partner="p1")
+        self.visible(seller="s2", partner="p2")
+        self.reserve()
+        events = self.store.pending_events("s1", "p1")
+        self.assertTrue(any(event["kind"] == "INVENTORY" for event in events))
+        self.raises(
+            "NOT_FOUND_OR_NOT_AUTHORIZED", self.store.pending_events, "s1", "p2"
+        )
+        self.assertEqual(self.store.list_orders("s2"), [])
+        self.assertEqual(self.product(seller="s2")["reserved"], 0)
+        self.store = CommerceStore(self.path, {"s1": "p1", "s2": "p2"})
+        self.assertEqual(self.product()["reserved"], 2)
+        self.assertEqual(len(self.store.list_orders("s1")), 1)
+        self.assertEqual(self.store.pending_events("s1", "p1"), events)
+        inventory = next(event for event in events if event["kind"] == "INVENTORY")
+        ack = self.store.acknowledge_event("s1", "p1", inventory["event_id"], "ack")
+        self.assertEqual(ack["state"], "ACKNOWLEDGED")
+        self.assertEqual(
+            self.store.acknowledge_event("s1", "p1", inventory["event_id"], "ack"), ack
+        )
+        self.raises(
+            "PARTNER_REASSIGNMENT_REQUIRED", CommerceStore, self.path, {"s1": "other"}
+        )
+
+
+class ApiTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        store = CommerceStore(
+            Path(self.directory.name) / "http.sqlite", {"s1": "p1", "s2": "p2"}
+        )
+        self.store = store
+
+        # These are deliberately test-only auth resolvers, not production auth.
+        def seller_auth(x_fixture: str = Header(default="")):
+            if x_fixture not in ("s1", "s2"):
+                raise HTTPException(401)
+            return SellerIdentity(x_fixture)
+
+        def partner_auth(x_fixture: str = Header(default="")):
+            if x_fixture not in ("p1", "p2"):
+                raise HTTPException(401)
+            return PartnerIdentity(x_fixture)
+
+        def resolve(seller, session, revision):
+            if (seller, session, revision) != ("s1", "session-fixture", 3):
+                raise CommerceError("RECEIPT_NOT_AUTHORIZED", 404)
+            return receipt()
+
+        def resolve_image(seller, session, ref, receipt_hash):
+            if (seller, session, ref) != (
+                "s1",
+                "session-fixture",
+                "/private/fixture/prepared.png",
+            ):
+                raise CommerceError("ASSET_NOT_FOUND", 404)
+            return prepared_png()
+
+        app = FastAPI()
+        app.include_router(
+            commerce_router(store, seller_auth, partner_auth, resolve, resolve_image)
+        )
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        self.prefix = "/api/v2/commerce"
+
+    def send(self, path, body, actor, key, expected_status=200):
+        response = self.client.post(
+            self.prefix + path,
+            headers={"X-Fixture": actor, "Idempotency-Key": key},
+            json=body,
+        )
+        self.assertEqual(response.status_code, expected_status, response.text)
+        return response.json()
+
+    def get(self, path, actor, status=200):
+        response = self.client.get(self.prefix + path, headers={"X-Fixture": actor})
+        self.assertEqual(response.status_code, status, response.text)
+        return response.json()
+
+    def test_api_full_stakeholder_flow(self):
+        self.get("/catalogue", "", 401)
+        self.send(
+            "/catalogue/import",
+            {"session_id": "session-fixture", "session_revision": 3, "seller_id": "s1"},
+            "s2",
+            "forged",
+            422,
+        )
+        self.send(
+            "/catalogue/import",
+            {"session_id": "session-fixture", "session_revision": 3},
+            "s2",
+            "unauth-receipt",
+            404,
+        )
+        p = self.send(
+            "/catalogue/import",
+            {"session_id": "session-fixture", "session_revision": 3},
+            "s1",
+            "import",
+        )
+        self.assertEqual(self.get("/catalogue", "s2"), [])
+        self.assertEqual(p["status"], "LOCAL_APPROVED")
+        p = self.send(
+            "/catalogue/pot/prepare-media",
+            {"expected_revision": p["revision"]},
+            "s1",
+            "media",
+        )
+        asset = p["prepared_asset"]["asset_id"]
+        self.get(f"/partners/s1/assets/{asset}", "p1", 404)
+        q = self.send(
+            "/catalogue/pot/visibility",
+            {"expected_revision": p["revision"], "visible": True},
+            "s1",
+            "pub",
+        )
+        image = self.client.get(
+            self.prefix + f"/partners/s1/assets/{asset}", headers={"X-Fixture": "p1"}
+        )
+        self.assertEqual(image.status_code, 200)
+        self.assertEqual(image.content, prepared_png())
+        self.assertEqual(image.headers["content-type"], "image/png")
+        self.get(f"/partners/s1/assets/{asset}", "p2", 404)
+        self.get("/partners/s1/events", "p2", 404)
+        events = self.get("/partners/s1/events", "p1")
+        self.assertEqual(events[0]["event_id"], q["event_id"])
+        self.send(
+            "/partners/s1/catalogue/pot/visibility-result",
+            {
+                "event_id": q["event_id"],
+                "visible": True,
+                "outcome": "VISIBLE",
+                "external_id": "external-pot",
+            },
+            "p1",
+            "pub-result",
+        )
+        o = self.send(
+            "/partners/s1/orders/reserve",
+            {
+                "order_id": "order",
+                "lines": [
+                    {"catalog_id": "pot", "quantity": 2, "unit_price_paise": 15025}
+                ],
+            },
+            "p1",
+            "reserve",
+        )
+        self.assertEqual(o["state"], "RESERVED")
+        self.send(
+            "/orders/order/action",
+            {"expected_revision": o["revision"], "action": "accept"},
+            "s2",
+            "hijack",
+            404,
+        )
+        o = self.send(
+            "/orders/order/action",
+            {"expected_revision": o["revision"], "action": "accept"},
+            "s1",
+            "accept",
+        )
+        o = self.send(
+            "/orders/order/action",
+            {"expected_revision": o["revision"], "action": "pack"},
+            "s1",
+            "pack",
+        )
+        for event in ("handoff", "deliver"):
+            o = self.send(
+                "/partners/s1/orders/order/event",
+                {"expected_revision": o["revision"], "event": event},
+                "p1",
+                event,
+            )
+        self.assertEqual(o["state"], "DELIVERED")
+        self.assertEqual(self.get("/catalogue", "s1")[0]["available"], 3)
+        self.assertEqual(self.get("/orders", "s1")[0]["merchandise_total_paise"], 30050)
+        self.assertEqual(self.get("/orders", "s2"), [])
+        self.assertNotIn("payment_status", o)
+        self.assertNotIn("settled_amount", o)
+        self.assertEqual(self.get("/earnings", "s1"), [])
+        statement = self.send(
+            "/partners/s1/orders/order/statement",
+            {
+                "statement_ref": "statement-fixture",
+                "expected_statement_revision": 0,
+                "lines": [
+                    {
+                        "reference": "gross",
+                        "kind": "MERCHANDISE",
+                        "amount_paise": 30050,
+                    },
+                    {"reference": "fee", "kind": "FEE", "amount_paise": -1050},
+                ],
+                "reported_payout_paise": 29000,
+                "payout_ref": "fixture-payout",
+            },
+            "p1",
+            "statement",
+        )
+        self.assertEqual(statement["status"], "PARTNER_REPORTED_MATCH")
+        self.assertEqual(self.get("/earnings", "s1"), [statement])
+        self.assertEqual(self.get("/earnings", "s2"), [])
+        self.get("/orders/order/statements", "s2", 404)
+
+    def test_strict_input_and_required_key(self):
+        self.send(
+            "/catalogue/import",
+            {"session_id": "session-fixture", "session_revision": "3"},
+            "s1",
+            "numeric-string",
+            422,
+        )
+        response = self.client.post(
+            self.prefix + "/catalogue/import",
+            headers={"X-Fixture": "s1"},
+            json={"session_id": "session-fixture", "session_revision": 3},
+        )
+        self.assertEqual(response.status_code, 422)
+        self.send(
+            "/partners/s1/orders/reserve",
+            {
+                "order_id": "bad",
+                "lines": [
+                    {"catalog_id": "pot", "quantity": True, "unit_price_paise": 15025}
+                ],
+            },
+            "p1",
+            "bool",
+            422,
+        )
+        self.send(
+            "/catalogue/import",
+            {"session_id": "session-fixture", "session_revision": 3},
+            "",
+            "no-auth",
+            401,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,3 +6,5 @@ pydantic-settings>=2.16.4
 python-dotenv>=1.0.0
 python-multipart>=0.0.32
 asyncpg>=0.29.0
+
+Pillow>=11.0.0

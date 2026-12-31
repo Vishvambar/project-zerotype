@@ -1,0 +1,1271 @@
+"""Durable, tenant-scoped commerce domain for the artisan workspace.
+
+This is not an ONDC wire adapter. Only trusted authenticated principals and
+server-verified listing receipts may reach these commands. The existing legacy
+BPP routes are deliberately not mounted on this store yet. A partner adapter
+must translate its documented contract into these internal events.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import sqlite3
+from collections.abc import Callable
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Annotated, Literal
+from uuid import uuid4
+
+from PIL import Image, UnidentifiedImageError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+
+ID = Annotated[
+    str, StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+]
+Qty = Annotated[int, Field(strict=True, ge=0, le=1_000_000)]
+PositiveQty = Annotated[int, Field(strict=True, gt=0, le=1_000_000)]
+Paise = Annotated[int, Field(strict=True, gt=0, le=10**10)]
+Revision = Annotated[int, Field(strict=True, ge=0, le=10**12)]
+SignedPaise = Annotated[int, Field(strict=True, ge=-(10**12), le=10**12)]
+Text = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+]
+Reason = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+]
+
+
+class StrictModel(BaseModel):
+    """Reject unexpected mutation input, especially caller-supplied ownership."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class ApprovedReceipt(BaseModel):
+    """Known fields from the private AI server's LocalListingRecord receipt."""
+
+    model_config = ConfigDict(extra="ignore", strict=True)
+    catalog_id: ID
+    seller_id: ID
+    session_revision: Revision
+    draft_version: Revision
+    status: Literal["LOCAL_LISTING_SAVED"]
+    external_marketplace_status: Literal["NOT_SUBMITTED"]
+    product_name: Text
+    description_en: Text
+    category: Text
+    domain_code: Annotated[str, StringConstraints(pattern=r"^ONDC:RET[0-9]{2}$")]
+    final_price_inr: int | float
+    stock_count: PositiveQty
+    studio_image_url: (
+        Annotated[str, StringConstraints(min_length=1, max_length=2048)] | None
+    ) = None
+    materials: Annotated[list[Text], Field(max_length=20)] = Field(default_factory=list)
+    dimensions: Annotated[str, StringConstraints(max_length=500)] | None = None
+    primary_color: Annotated[str, StringConstraints(max_length=200)] | None = None
+
+
+class OrderLine(StrictModel):
+    """A quote line with exact expected price and quantity, not buyer payment."""
+
+    catalog_id: ID
+    quantity: PositiveQty
+    unit_price_paise: Paise
+
+
+class StatementLine(StrictModel):
+    """Partner-reported credit/debit with an independently traceable line reference."""
+
+    reference: ID
+    kind: Literal[
+        "MERCHANDISE",
+        "FEE",
+        "TAX",
+        "LOGISTICS",
+        "REFUND",
+        "REVERSAL",
+        "ADJUSTMENT",
+        "CREDIT",
+    ]
+    amount_paise: SignedPaise
+
+
+class CommerceError(Exception):
+    """Safe error code/status returned by the application API."""
+
+    def __init__(self, code: str, status: int = 409):
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+def _json(value: object) -> str:
+    """Canonical JSON for fingerprints and stable retry responses."""
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+
+
+def _digest(value: object) -> str:
+    """Hash a canonical command or receipt without exposing raw evidence."""
+    return hashlib.sha256(_json(value).encode()).hexdigest()
+
+
+def _now() -> str:
+    """UTC timestamp for audit records; never used as an authorization claim."""
+    return datetime.now(UTC).isoformat()
+
+
+def price_to_paise(value: float) -> int:
+    """Convert a positive INR amount exactly; reject rounding and non-finite values."""
+    if isinstance(value, bool):
+        raise CommerceError("INVALID_PRICE", 422)
+    try:
+        amount = Decimal(str(value)) * 100
+        if (
+            not amount.is_finite()
+            or amount <= 0
+            or amount > 10**10
+            or amount != amount.to_integral_value()
+        ):
+            raise CommerceError("INVALID_PRICE", 422)
+    except (InvalidOperation, ValueError) as exc:
+        raise CommerceError("INVALID_PRICE", 422) from exc
+    return int(amount)
+
+
+SCHEMA_VERSION = 1
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS commerce_metadata(schema_version INTEGER NOT NULL CHECK(schema_version=1));
+CREATE TABLE IF NOT EXISTS commerce_enrollments(seller_id TEXT PRIMARY KEY, partner_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS commerce_products(
+ seller_id TEXT NOT NULL, catalog_id TEXT NOT NULL, partner_id TEXT NOT NULL,
+ receipt_json TEXT NOT NULL, receipt_hash TEXT NOT NULL, source_session_id TEXT NOT NULL, source_revision INTEGER NOT NULL,
+ draft_version INTEGER NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+ category TEXT NOT NULL, domain_code TEXT NOT NULL, unit_price_paise INTEGER NOT NULL CHECK(unit_price_paise>0),
+ on_hand INTEGER NOT NULL CHECK(on_hand>=0), reserved INTEGER NOT NULL DEFAULT 0 CHECK(reserved>=0 AND reserved<=on_hand),
+ status TEXT NOT NULL CHECK(status IN ('LOCAL_APPROVED','SUBMISSION_PENDING','SUBMISSION_ACCEPTED','VISIBLE','REJECTED','UNLIST_PENDING','UNLISTED')),
+ external_id TEXT, revision INTEGER NOT NULL DEFAULT 1,
+ PRIMARY KEY(seller_id,catalog_id), UNIQUE(partner_id,seller_id,external_id)
+);
+CREATE TABLE IF NOT EXISTS commerce_assets(
+ seller_id TEXT NOT NULL, catalog_id TEXT NOT NULL, asset_id TEXT NOT NULL UNIQUE,
+ sha256 TEXT NOT NULL, mime_type TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+ data BLOB NOT NULL, receipt_hash TEXT NOT NULL,
+ PRIMARY KEY(seller_id,catalog_id),
+ FOREIGN KEY(seller_id,catalog_id) REFERENCES commerce_products(seller_id,catalog_id)
+);
+CREATE TABLE IF NOT EXISTS commerce_orders(
+ seller_id TEXT NOT NULL, order_id TEXT NOT NULL, partner_id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('RESERVED','ACCEPTED','PACKED','HANDED_OVER','DELIVERED','CANCELLED','RETURN_REQUESTED','RETURNED','RETURN_REJECTED')),
+ cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
+ revision INTEGER NOT NULL DEFAULT 1, merchandise_total_paise INTEGER NOT NULL CHECK(merchandise_total_paise>0),
+ reason TEXT, created_at TEXT NOT NULL,
+ PRIMARY KEY(seller_id,order_id)
+);
+CREATE TABLE IF NOT EXISTS commerce_order_lines(
+ seller_id TEXT NOT NULL, order_id TEXT NOT NULL, catalog_id TEXT NOT NULL,
+ quantity INTEGER NOT NULL CHECK(quantity>0), unit_price_paise INTEGER NOT NULL CHECK(unit_price_paise>0),
+ PRIMARY KEY(seller_id,order_id,catalog_id),
+ FOREIGN KEY(seller_id,order_id) REFERENCES commerce_orders(seller_id,order_id),
+ FOREIGN KEY(seller_id,catalog_id) REFERENCES commerce_products(seller_id,catalog_id)
+);
+CREATE TABLE IF NOT EXISTS commerce_commands(
+ seller_id TEXT NOT NULL, actor TEXT NOT NULL, command_id TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, operation_json TEXT NOT NULL, response_json TEXT NOT NULL, created_at TEXT NOT NULL,
+ PRIMARY KEY(seller_id,actor,command_id)
+);
+CREATE TABLE IF NOT EXISTS commerce_outbox(
+ event_id TEXT PRIMARY KEY, seller_id TEXT NOT NULL, partner_id TEXT NOT NULL,
+ kind TEXT NOT NULL, entity_id TEXT NOT NULL, payload_json TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'PENDING' CHECK(state IN ('PENDING','ACKNOWLEDGED','REJECTED')),
+ created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS commerce_outbox_scope ON commerce_outbox(partner_id,seller_id,state);
+CREATE TABLE IF NOT EXISTS commerce_statements(
+ seller_id TEXT NOT NULL, order_id TEXT NOT NULL, partner_id TEXT NOT NULL,
+ statement_revision INTEGER NOT NULL, statement_ref TEXT NOT NULL, lines_json TEXT NOT NULL,
+ order_revision_at_report INTEGER NOT NULL, order_state_at_report TEXT NOT NULL,
+ expected_net_paise INTEGER NOT NULL, reported_payout_paise INTEGER, payout_ref TEXT,
+ status TEXT NOT NULL CHECK(status IN ('AWAITING_PARTNER_PAYOUT','PARTNER_REPORTED_MATCH','PARTNER_REPORTED_MISMATCH')),
+ created_at TEXT NOT NULL,
+ PRIMARY KEY(seller_id,order_id,statement_revision), UNIQUE(seller_id,order_id,statement_ref),
+ FOREIGN KEY(seller_id,order_id) REFERENCES commerce_orders(seller_id,order_id)
+);
+"""
+
+
+class CommerceStore:
+    """SQLite single-service transactional implementation of the commerce contract.
+
+    No memory fallback. The caller supplies an authenticated seller or partner
+    identity. Partner assignment is configuration from verified onboarding, not
+    a field accepted from a phone. The store uses one DB transaction per command.
+    """
+
+    def __init__(self, path: str | Path, seller_partners: dict[str, str]):
+        self.path = str(path)
+        if self.path in ("", ":memory:"):
+            raise ValueError("A durable SQLite file is required")
+        self.seller_partners = dict(seller_partners)
+        db = self._connect()
+        try:
+            tables = {
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                )
+            }
+            if any(not table.startswith("commerce_") for table in tables):
+                raise CommerceError("COMMERCE_DEDICATED_DATABASE_REQUIRED")
+            if tables:
+                if "commerce_metadata" not in tables:
+                    raise CommerceError("COMMERCE_SCHEMA_MIGRATION_REQUIRED")
+                versions = [
+                    row[0]
+                    for row in db.execute(
+                        "SELECT schema_version FROM commerce_metadata"
+                    )
+                ]
+                if versions != [SCHEMA_VERSION]:
+                    raise CommerceError("COMMERCE_SCHEMA_MIGRATION_REQUIRED")
+            db.execute("PRAGMA journal_mode=WAL")
+            if not tables:
+                # Create schema and version atomically; do not touch legacy tables.
+                db.executescript(
+                    "BEGIN IMMEDIATE;"
+                    + SCHEMA
+                    + "INSERT INTO commerce_metadata SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM commerce_metadata);COMMIT;"
+                )
+        finally:
+            db.close()
+        with self._transaction() as db:
+            for seller, partner in self.seller_partners.items():
+                bound = db.execute(
+                    "SELECT partner_id FROM commerce_enrollments WHERE seller_id=?",
+                    (seller,),
+                ).fetchone()
+                if bound and bound["partner_id"] != partner:
+                    raise CommerceError("PARTNER_REASSIGNMENT_REQUIRED")
+                db.execute(
+                    "INSERT OR IGNORE INTO commerce_enrollments VALUES(?,?)",
+                    (seller, partner),
+                )
+
+    def _connect(self) -> sqlite3.Connection:
+        """Open a bounded writer/reader connection with referential checks."""
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    @contextmanager
+    def _transaction(self):
+        """Serialize inventory changes across threads/processes on one DB file."""
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _partner(self, seller: str, partner: str | None = None) -> str:
+        """Check a seller is enrolled and a partner is assigned to that seller."""
+        bound = self.seller_partners.get(seller)
+        if not bound or (partner is not None and bound != partner):
+            raise CommerceError("NOT_FOUND_OR_NOT_AUTHORIZED", 404)
+        return bound
+
+    def _command(
+        self,
+        seller: str,
+        actor: str,
+        key: str,
+        payload: dict,
+        operation: Callable[[sqlite3.Connection], dict],
+    ) -> dict:
+        """Store effects and replay result atomically; changed payloads conflict."""
+        self._partner(seller)
+        fingerprint = _digest(payload)
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT fingerprint,response_json FROM commerce_commands WHERE seller_id=? AND actor=? AND command_id=?",
+                (seller, actor, key),
+            ).fetchone()
+            if row:
+                if row["fingerprint"] != fingerprint:
+                    raise CommerceError("IDEMPOTENCY_CONFLICT")
+                return json.loads(row["response_json"])
+            result = operation(db)
+            db.execute(
+                "INSERT INTO commerce_commands VALUES(?,?,?,?,?,?,?)",
+                (
+                    seller,
+                    actor,
+                    key,
+                    fingerprint,
+                    _json(payload),
+                    _json(result),
+                    _now(),
+                ),
+            )
+            return result
+
+    def _product(self, db, seller, catalog_id) -> dict:
+        """Return a public projection; raw receipt remains internal evidence."""
+        row = db.execute(
+            "SELECT * FROM commerce_products WHERE seller_id=? AND catalog_id=?",
+            (seller, catalog_id),
+        ).fetchone()
+        if not row:
+            raise CommerceError("PRODUCT_NOT_FOUND", 404)
+        result = dict(row)
+        if result["partner_id"] != self._partner(seller):
+            raise CommerceError("PARTNER_REASSIGNMENT_REQUIRED")
+        approved = json.loads(result.pop("receipt_json"))
+        for field in ("materials", "dimensions", "primary_color"):
+            result[field] = approved.get(field)
+        asset = db.execute(
+            "SELECT asset_id,sha256,mime_type,width,height FROM commerce_assets WHERE seller_id=? AND catalog_id=?",
+            (seller, catalog_id),
+        ).fetchone()
+        result["prepared_asset"] = dict(asset) if asset else None
+        result["available"] = result["on_hand"] - result["reserved"]
+        return result
+
+    def _order(self, db, seller, order_id) -> dict:
+        """Read the immutable order line prices and current state under seller scope."""
+        row = db.execute(
+            "SELECT * FROM commerce_orders WHERE seller_id=? AND order_id=?",
+            (seller, order_id),
+        ).fetchone()
+        if not row:
+            raise CommerceError("ORDER_NOT_FOUND", 404)
+        result = dict(row)
+        if result["partner_id"] != self._partner(seller):
+            raise CommerceError("PARTNER_REASSIGNMENT_REQUIRED")
+        result["cancel_requested"] = bool(result["cancel_requested"])
+        result["lines"] = [
+            dict(x)
+            for x in db.execute(
+                "SELECT catalog_id,quantity,unit_price_paise FROM commerce_order_lines WHERE seller_id=? AND order_id=? ORDER BY catalog_id",
+                (seller, order_id),
+            )
+        ]
+        return result
+
+    def _enqueue(self, db, seller, kind, entity, payload) -> str:
+        """Append a durable pending event; no network call occurs here."""
+        event_id = uuid4().hex
+        db.execute(
+            "INSERT INTO commerce_outbox VALUES(?,?,?,?,?,?,?,?)",
+            (
+                event_id,
+                seller,
+                self._partner(seller),
+                kind,
+                entity,
+                _json(payload),
+                "PENDING",
+                _now(),
+            ),
+        )
+        return event_id
+
+    def _pending(self, db, seller, partner, event_id, kind, entity):
+        """Bind a partner acknowledgement to a previously queued exact event."""
+        row = db.execute(
+            "SELECT * FROM commerce_outbox WHERE event_id=? AND seller_id=? AND partner_id=? AND kind=? AND entity_id=?",
+            (event_id, seller, partner, kind, entity),
+        ).fetchone()
+        if not row or row["state"] != "PENDING":
+            raise CommerceError("EVENT_NOT_PENDING")
+        return json.loads(row["payload_json"])
+
+    @staticmethod
+    def _revision(row, expected):
+        """Reject commands based on an older seller or order view."""
+        if row["revision"] != expected:
+            raise CommerceError("STALE_REVISION")
+
+    def import_receipt(
+        self, seller: str, receipt: dict, key: str, *, session_id: str
+    ) -> dict:
+        """Accept a trusted server receipt once; never reset stock on replay."""
+        partner = self._partner(seller)
+        try:
+            approved = ApprovedReceipt.model_validate(receipt)
+        except ValidationError as exc:
+            raise CommerceError("INVALID_APPROVED_RECEIPT", 422) from exc
+        if approved.seller_id != seller:
+            raise CommerceError("RECEIPT_NOT_AUTHORIZED", 404)
+        paise = price_to_paise(approved.final_price_inr)
+        try:
+            serialized = _json(receipt)
+        except (TypeError, ValueError) as exc:
+            raise CommerceError("INVALID_APPROVED_RECEIPT", 422) from exc
+        if len(serialized.encode()) > 65_536:
+            raise CommerceError("RECEIPT_TOO_LARGE", 422)
+        receipt_hash = hashlib.sha256(serialized.encode()).hexdigest()
+
+        def apply(db):
+            existing = db.execute(
+                "SELECT receipt_hash,source_session_id FROM commerce_products WHERE seller_id=? AND catalog_id=?",
+                (seller, approved.catalog_id),
+            ).fetchone()
+            if existing:
+                if (
+                    existing["receipt_hash"] != receipt_hash
+                    or existing["source_session_id"] != session_id
+                ):
+                    raise CommerceError("RECEIPT_ALREADY_IMPORTED_EDIT_REQUIRED")
+                return self._product(db, seller, approved.catalog_id)
+            db.execute(
+                """
+                INSERT INTO commerce_products
+                (seller_id,catalog_id,partner_id,receipt_json,receipt_hash,source_session_id,source_revision,draft_version,
+                 name,description,category,domain_code,unit_price_paise,on_hand,status)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+                (
+                    seller,
+                    approved.catalog_id,
+                    partner,
+                    _json(approved.model_dump()),
+                    receipt_hash,
+                    session_id,
+                    approved.session_revision,
+                    approved.draft_version,
+                    approved.product_name,
+                    approved.description_en,
+                    approved.category,
+                    approved.domain_code,
+                    paise,
+                    approved.stock_count,
+                    "LOCAL_APPROVED",
+                ),
+            )
+            return self._product(db, seller, approved.catalog_id)
+
+        return self._command(
+            seller,
+            f"seller:{seller}",
+            key,
+            {"op": "import", "session_id": session_id, "digest": receipt_hash},
+            apply,
+        )
+
+    def list_products(self, seller: str) -> list[dict]:
+        """List only a verified seller's catalogue, not a global memory cache."""
+        self._partner(seller)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            ids = db.execute(
+                "SELECT catalog_id FROM commerce_products WHERE seller_id=? ORDER BY catalog_id",
+                (seller,),
+            )
+            return [self._product(db, seller, r["catalog_id"]) for r in ids]
+        finally:
+            db.close()
+
+    def list_orders(self, seller: str) -> list[dict]:
+        """Read the seller's own orders and immutable merchandise line totals."""
+        self._partner(seller)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            ids = db.execute(
+                "SELECT order_id FROM commerce_orders WHERE seller_id=? ORDER BY created_at,order_id",
+                (seller,),
+            )
+            return [self._order(db, seller, r["order_id"]) for r in ids]
+        finally:
+            db.close()
+
+    def prepared_media_source(self, seller: str, catalog_id: str) -> dict:
+        """Internal trusted resolver locator; never publish the private source URL."""
+        self._partner(seller)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            product = self._product(db, seller, catalog_id)
+            row = db.execute(
+                "SELECT receipt_json FROM commerce_products WHERE seller_id=? AND catalog_id=?",
+                (seller, catalog_id),
+            ).fetchone()
+            ref = json.loads(row["receipt_json"]).get("studio_image_url")
+            if not ref:
+                raise CommerceError("APPROVED_STUDIO_IMAGE_MISSING")
+            return {
+                "session_id": product["source_session_id"],
+                "receipt_hash": product["receipt_hash"],
+                "source_ref": ref,
+            }
+        finally:
+            db.close()
+
+    def stage_prepared_media(
+        self,
+        seller: str,
+        catalog_id: str,
+        expected: int,
+        receipt_hash: str,
+        data: bytes,
+        key: str,
+    ) -> dict:
+        """Stage actual approved image bytes from an authoritative private resolver.
+
+        The storage implementation is transactional SQLite BLOBs for this
+        bounded pilot. A production object-storage adapter must preserve these
+        authorization and evidence semantics.
+        """
+        self._partner(seller)
+        if not isinstance(data, bytes) or not 1 <= len(data) <= 8 * 1024 * 1024:
+            raise CommerceError("INVALID_PREPARED_IMAGE_SIZE", 422)
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                width, height = image.size
+                if not (
+                    1 <= width <= 6000
+                    and 1 <= height <= 6000
+                    and width * height <= 12_000_000
+                ):
+                    raise CommerceError("INVALID_PREPARED_IMAGE_DIMENSIONS", 422)
+                mime = {
+                    "JPEG": "image/jpeg",
+                    "PNG": "image/png",
+                    "WEBP": "image/webp",
+                }.get(image.format)
+                if not mime or getattr(image, "n_frames", 1) != 1:
+                    raise CommerceError("INVALID_PREPARED_IMAGE_FORMAT", 422)
+                image.verify()
+            # Verify then decode pixels: reject truncated/corrupt payloads that
+            # a header-only check may let through.
+            with Image.open(io.BytesIO(data)) as image:
+                image.load()
+                # Preserve exact reviewed image bytes and color profiles, but
+                # fail closed on EXIF/XMP/comments or arbitrary text metadata.
+                safe_info = {
+                    "icc_profile",
+                    "dpi",
+                    "transparency",
+                    "gamma",
+                    "srgb",
+                    "chromaticity",
+                    "jfif",
+                    "jfif_version",
+                    "jfif_unit",
+                    "jfif_density",
+                    "adobe",
+                    "adobe_transform",
+                    "lossless",
+                    "background",
+                    "duration",
+                    "loop",
+                }
+                if (
+                    image.getexif()
+                    or getattr(image, "text", {})
+                    or set(image.info) - safe_info
+                ):
+                    raise CommerceError("PREPARED_IMAGE_METADATA_REQUIRES_REVIEW", 422)
+        except (
+            UnidentifiedImageError,
+            Image.DecompressionBombError,
+            OSError,
+            ValueError,
+            SyntaxError,
+        ) as exc:
+            raise CommerceError("INVALID_PREPARED_IMAGE", 422) from exc
+        sha = hashlib.sha256(data).hexdigest()
+
+        def apply(db):
+            product = self._product(db, seller, catalog_id)
+            if product["receipt_hash"] != receipt_hash:
+                raise CommerceError("MEDIA_RECEIPT_MISMATCH")
+            row = db.execute(
+                "SELECT receipt_json FROM commerce_products WHERE seller_id=? AND catalog_id=?",
+                (seller, catalog_id),
+            ).fetchone()
+            if not json.loads(row["receipt_json"]).get("studio_image_url"):
+                raise CommerceError("APPROVED_STUDIO_IMAGE_MISSING")
+            if product["prepared_asset"]:
+                if product["prepared_asset"]["sha256"] != sha:
+                    raise CommerceError("PREPARED_IMAGE_ALREADY_BOUND")
+                return product
+            self._revision(product, expected)
+            if product["status"] not in ("LOCAL_APPROVED", "REJECTED", "UNLISTED"):
+                raise CommerceError("MEDIA_STATE_CONFLICT")
+            db.execute(
+                "INSERT INTO commerce_assets VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    seller,
+                    catalog_id,
+                    uuid4().hex,
+                    sha,
+                    mime,
+                    width,
+                    height,
+                    data,
+                    receipt_hash,
+                ),
+            )
+            db.execute(
+                "UPDATE commerce_products SET revision=revision+1 WHERE seller_id=? AND catalog_id=?",
+                (seller, catalog_id),
+            )
+            return self._product(db, seller, catalog_id)
+
+        return self._command(
+            seller,
+            f"seller:{seller}",
+            key,
+            {
+                "op": "stage_media",
+                "catalog": catalog_id,
+                "expected": expected,
+                "receipt_hash": receipt_hash,
+                "sha256": sha,
+            },
+            apply,
+        )
+
+    def partner_asset(
+        self, seller: str, partner: str, asset_id: str
+    ) -> tuple[bytes, str]:
+        """Serve only the prepared asset authorized by a seller publication request."""
+        self._partner(seller, partner)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            row = db.execute(
+                "SELECT catalog_id,data,mime_type FROM commerce_assets WHERE seller_id=? AND asset_id=?",
+                (seller, asset_id),
+            ).fetchone()
+            if not row:
+                raise CommerceError("ASSET_NOT_FOUND", 404)
+            product = self._product(db, seller, row["catalog_id"])
+            if product["status"] not in (
+                "SUBMISSION_PENDING",
+                "SUBMISSION_ACCEPTED",
+                "VISIBLE",
+                "UNLIST_PENDING",
+            ):
+                raise CommerceError("ASSET_NOT_AUTHORIZED", 404)
+            return bytes(row["data"]), row["mime_type"]
+        finally:
+            db.close()
+
+    def request_visibility(
+        self, seller: str, catalog_id: str, expected: int, visible: bool, key: str
+    ) -> dict:
+        """Request publication or withdrawal; only the assigned partner confirms."""
+        self._partner(seller)
+
+        def apply(db):
+            product = self._product(db, seller, catalog_id)
+            self._revision(product, expected)
+            if visible:
+                if (
+                    product["status"] not in ("LOCAL_APPROVED", "REJECTED", "UNLISTED")
+                    or product["available"] <= 0
+                ):
+                    raise CommerceError("NOT_PUBLISHABLE")
+                if not product["prepared_asset"]:
+                    raise CommerceError("PREPARED_MEDIA_REQUIRED")
+                state, kind = "SUBMISSION_PENDING", "PUBLISH"
+            else:
+                if product["status"] != "VISIBLE":
+                    raise CommerceError("NOT_VISIBLE")
+                state, kind = "UNLIST_PENDING", "UNLIST"
+            db.execute(
+                "UPDATE commerce_products SET status=?,revision=revision+1 WHERE seller_id=? AND catalog_id=?",
+                (state, seller, catalog_id),
+            )
+            updated = self._product(db, seller, catalog_id)
+            # No private receipt/session or raw-media references cross this boundary.
+            scoped = {
+                name: updated[name]
+                for name in (
+                    "catalog_id",
+                    "name",
+                    "description",
+                    "category",
+                    "domain_code",
+                    "materials",
+                    "dimensions",
+                    "primary_color",
+                    "unit_price_paise",
+                    "available",
+                    "status",
+                    "revision",
+                    "external_id",
+                    "prepared_asset",
+                )
+            }
+            event_id = self._enqueue(db, seller, kind, catalog_id, scoped)
+            return {"product": updated, "event_id": event_id}
+
+        return self._command(
+            seller,
+            f"seller:{seller}",
+            key,
+            {
+                "op": "visibility",
+                "catalog": catalog_id,
+                "expected": expected,
+                "visible": visible,
+            },
+            apply,
+        )
+
+    def visibility_result(
+        self,
+        seller: str,
+        partner: str,
+        catalog_id: str,
+        event_id: str,
+        visible: bool,
+        outcome: str,
+        external_id: str | None,
+        key: str,
+    ) -> dict:
+        """Apply verified partner progress or a definitive visibility result.
+
+        ACCEPTED alone is not evidence of discoverability. Keep its publication
+        event pending until the partner explicitly confirms VISIBLE or REJECTED.
+        """
+        self._partner(seller, partner)
+
+        def apply(db):
+            product = self._product(db, seller, catalog_id)
+            kind = "PUBLISH" if visible else "UNLIST"
+            self._pending(db, seller, partner, event_id, kind, catalog_id)
+            valid_states = (
+                ("SUBMISSION_PENDING", "SUBMISSION_ACCEPTED")
+                if visible
+                else ("UNLIST_PENDING",)
+            )
+            if product["status"] not in valid_states:
+                raise CommerceError("PUBLICATION_STATE_CONFLICT")
+            if visible:
+                if outcome not in ("ACCEPTED", "VISIBLE", "REJECTED"):
+                    raise CommerceError("INVALID_VISIBILITY_OUTCOME", 422)
+                if outcome in ("ACCEPTED", "VISIBLE") and not external_id:
+                    raise CommerceError("EXTERNAL_ID_REQUIRED", 422)
+                if outcome == "REJECTED" and external_id is not None:
+                    raise CommerceError("UNEXPECTED_EXTERNAL_ID", 422)
+                if (
+                    product["status"] == "SUBMISSION_ACCEPTED"
+                    and external_id is not None
+                    and external_id != product["external_id"]
+                ):
+                    raise CommerceError("EXTERNAL_ID_CONFLICT")
+                if outcome == "ACCEPTED" and product["status"] == "SUBMISSION_ACCEPTED":
+                    raise CommerceError("PUBLICATION_ALREADY_ACCEPTED")
+                next_state = "SUBMISSION_ACCEPTED" if outcome == "ACCEPTED" else outcome
+                ref = external_id or product["external_id"]
+            else:
+                if outcome not in ("UNLISTED", "REJECTED") or external_id is not None:
+                    raise CommerceError("INVALID_VISIBILITY_OUTCOME", 422)
+                next_state = "UNLISTED" if outcome == "UNLISTED" else "VISIBLE"
+                ref = product["external_id"]
+            try:
+                db.execute(
+                    "UPDATE commerce_products SET status=?,external_id=?,revision=revision+1 WHERE seller_id=? AND catalog_id=?",
+                    (next_state, ref, seller, catalog_id),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise CommerceError("EXTERNAL_ID_CONFLICT") from exc
+            if outcome != "ACCEPTED":
+                db.execute(
+                    "UPDATE commerce_outbox SET state=? WHERE event_id=?",
+                    ("REJECTED" if outcome == "REJECTED" else "ACKNOWLEDGED", event_id),
+                )
+            return self._product(db, seller, catalog_id)
+
+        return self._command(
+            seller,
+            f"partner:{partner}",
+            key,
+            {
+                "op": "visibility_result",
+                "catalog": catalog_id,
+                "event": event_id,
+                "visible": visible,
+                "outcome": outcome,
+                "external": external_id,
+            },
+            apply,
+        )
+
+    def _stock_changed(self, db, seller, catalog_id):
+        """Notify partner of authoritative stock without claiming remote sync."""
+        product = self._product(db, seller, catalog_id)
+        if product["status"] in ("VISIBLE", "UNLIST_PENDING"):
+            self._enqueue(
+                db,
+                seller,
+                "INVENTORY",
+                catalog_id,
+                {
+                    "available": product["available"],
+                    "revision": product["revision"],
+                    "external_id": product["external_id"],
+                },
+            )
+
+    def adjust_stock(
+        self, seller: str, catalog_id: str, expected: int, on_hand: int, key: str
+    ) -> dict:
+        """Set physical stock without consuming units allocated to open orders."""
+        self._partner(seller)
+        if type(on_hand) is not int or not 0 <= on_hand <= 1_000_000:
+            raise CommerceError("INVALID_STOCK", 422)
+
+        def apply(db):
+            product = self._product(db, seller, catalog_id)
+            self._revision(product, expected)
+            if product["status"] in ("SUBMISSION_PENDING", "SUBMISSION_ACCEPTED"):
+                raise CommerceError("PUBLICATION_PENDING")
+            if on_hand < product["reserved"]:
+                raise CommerceError("STOCK_BELOW_RESERVED")
+            db.execute(
+                "UPDATE commerce_products SET on_hand=?,revision=revision+1 WHERE seller_id=? AND catalog_id=?",
+                (on_hand, seller, catalog_id),
+            )
+            self._stock_changed(db, seller, catalog_id)
+            return self._product(db, seller, catalog_id)
+
+        return self._command(
+            seller,
+            f"seller:{seller}",
+            key,
+            {
+                "op": "stock",
+                "catalog": catalog_id,
+                "expected": expected,
+                "on_hand": on_hand,
+            },
+            apply,
+        )
+
+    def reserve_order(
+        self, seller: str, partner: str, order_id: str, lines: list[OrderLine], key: str
+    ) -> dict:
+        """Reserve all order lines atomically for a verified partner order event."""
+        self._partner(seller, partner)
+        if not 1 <= len(lines) <= 100 or len(
+            {line.catalog_id for line in lines}
+        ) != len(lines):
+            raise CommerceError("INVALID_ORDER_LINES", 422)
+        ordered = sorted(lines, key=lambda line: line.catalog_id)
+        line_payload = [line.model_dump() for line in ordered]
+
+        def apply(db):
+            if db.execute(
+                "SELECT 1 FROM commerce_orders WHERE seller_id=? AND order_id=?",
+                (seller, order_id),
+            ).fetchone():
+                raise CommerceError("ORDER_ALREADY_EXISTS")
+            total = 0
+            for line in ordered:
+                product = self._product(db, seller, line.catalog_id)
+                if product["status"] != "VISIBLE":
+                    raise CommerceError("PRODUCT_NOT_VISIBLE")
+                if product["unit_price_paise"] != line.unit_price_paise:
+                    raise CommerceError("QUOTE_PRICE_CHANGED")
+                if product["available"] < line.quantity:
+                    raise CommerceError("INSUFFICIENT_STOCK")
+                total += line.quantity * line.unit_price_paise
+            if total > 10**12:
+                raise CommerceError("ORDER_TOTAL_TOO_LARGE", 422)
+            db.execute(
+                """
+                INSERT INTO commerce_orders(seller_id,order_id,partner_id,state,merchandise_total_paise,created_at)
+                VALUES(?,?,?,?,?,?)
+            """,
+                (seller, order_id, partner, "RESERVED", total, _now()),
+            )
+            for line in ordered:
+                db.execute(
+                    "INSERT INTO commerce_order_lines VALUES(?,?,?,?,?)",
+                    (
+                        seller,
+                        order_id,
+                        line.catalog_id,
+                        line.quantity,
+                        line.unit_price_paise,
+                    ),
+                )
+                db.execute(
+                    "UPDATE commerce_products SET reserved=reserved+?,revision=revision+1 WHERE seller_id=? AND catalog_id=?",
+                    (line.quantity, seller, line.catalog_id),
+                )
+                self._stock_changed(db, seller, line.catalog_id)
+            return self._order(db, seller, order_id)
+
+        return self._command(
+            seller,
+            f"partner:{partner}",
+            key,
+            {"op": "reserve", "order": order_id, "lines": line_payload},
+            apply,
+        )
+
+    def seller_order_action(
+        self,
+        seller: str,
+        order_id: str,
+        expected: int,
+        action: str,
+        key: str,
+        reason: str | None = None,
+    ) -> dict:
+        """Seller records readiness or requests cancellation; partner confirms it."""
+        self._partner(seller)
+
+        def apply(db):
+            order = self._order(db, seller, order_id)
+            self._revision(order, expected)
+            state, requested = order["state"], order["cancel_requested"]
+            if requested:
+                raise CommerceError("CANCELLATION_PENDING")
+            if action == "accept" and state == "RESERVED":
+                state, kind = "ACCEPTED", "ORDER_ACCEPTED"
+            elif action == "pack" and state == "ACCEPTED":
+                state, kind = "PACKED", "ORDER_PACKED"
+            elif (
+                action == "request_cancel"
+                and state in ("RESERVED", "ACCEPTED", "PACKED")
+                and reason
+            ):
+                requested, kind = True, "ORDER_CANCEL_REQUEST"
+            else:
+                raise CommerceError("INVALID_ORDER_TRANSITION")
+            db.execute(
+                "UPDATE commerce_orders SET state=?,cancel_requested=?,reason=?,revision=revision+1 WHERE seller_id=? AND order_id=?",
+                (state, int(requested), reason, seller, order_id),
+            )
+            updated = self._order(db, seller, order_id)
+            self._enqueue(db, seller, kind, order_id, updated)
+            return updated
+
+        return self._command(
+            seller,
+            f"seller:{seller}",
+            key,
+            {"op": action, "order": order_id, "expected": expected, "reason": reason},
+            apply,
+        )
+
+    def partner_order_event(
+        self,
+        seller: str,
+        partner: str,
+        order_id: str,
+        expected: int,
+        event: str,
+        key: str,
+        *,
+        reason: str | None = None,
+        sellable_return: bool | None = None,
+    ) -> dict:
+        """Apply confirmed fulfillment/cancellation/return events; stock changes once.
+
+        Return completion here represents the full order and explicit inspection
+        outcome. Partial lines and financial compensation require a later contract.
+        """
+        self._partner(seller, partner)
+
+        def apply(db):
+            order = self._order(db, seller, order_id)
+            self._revision(order, expected)
+            state, requested = order["state"], order["cancel_requested"]
+            delta_on_hand = delta_reserved = 0
+            if event == "handoff" and state == "PACKED" and not requested:
+                state, delta_on_hand, delta_reserved = "HANDED_OVER", -1, -1
+            elif event == "deliver" and state == "HANDED_OVER":
+                state = "DELIVERED"
+            elif (
+                event == "cancel"
+                and state in ("RESERVED", "ACCEPTED", "PACKED")
+                and reason
+            ):
+                state, requested, delta_reserved = "CANCELLED", False, -1
+            elif event == "cancel_rejected" and requested and reason:
+                requested = False
+            elif event == "return_request" and state == "DELIVERED" and reason:
+                state = "RETURN_REQUESTED"
+            elif (
+                event == "return_complete"
+                and state == "RETURN_REQUESTED"
+                and type(sellable_return) is bool
+            ):
+                state, delta_on_hand = "RETURNED", int(sellable_return)
+            elif event == "return_rejected" and state == "RETURN_REQUESTED" and reason:
+                state = "RETURN_REJECTED"
+            else:
+                raise CommerceError("INVALID_ORDER_TRANSITION")
+            if event != "return_complete" and sellable_return is not None:
+                raise CommerceError("UNEXPECTED_RETURN_DISPOSITION", 422)
+            for line in order["lines"]:
+                if delta_on_hand or delta_reserved:
+                    product = self._product(db, seller, line["catalog_id"])
+                    if (
+                        product["on_hand"] + delta_on_hand * line["quantity"]
+                        > 1_000_000
+                    ):
+                        raise CommerceError("STOCK_LIMIT_EXCEEDED")
+                    db.execute(
+                        "UPDATE commerce_products SET on_hand=on_hand+?,reserved=reserved+?,revision=revision+1 WHERE seller_id=? AND catalog_id=?",
+                        (
+                            delta_on_hand * line["quantity"],
+                            delta_reserved * line["quantity"],
+                            seller,
+                            line["catalog_id"],
+                        ),
+                    )
+                    self._stock_changed(db, seller, line["catalog_id"])
+            db.execute(
+                "UPDATE commerce_orders SET state=?,cancel_requested=?,reason=?,revision=revision+1 WHERE seller_id=? AND order_id=?",
+                (state, int(requested), reason, seller, order_id),
+            )
+            return self._order(db, seller, order_id)
+
+        return self._command(
+            seller,
+            f"partner:{partner}",
+            key,
+            {
+                "op": event,
+                "order": order_id,
+                "expected": expected,
+                "reason": reason,
+                "sellable": sellable_return,
+            },
+            apply,
+        )
+
+    def pending_events(self, seller: str, partner: str) -> list[dict]:
+        """List only assigned partner's pending durable outbound work."""
+        self._partner(seller, partner)
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT * FROM commerce_outbox WHERE seller_id=? AND partner_id=? AND state='PENDING' ORDER BY rowid",
+                (seller, partner),
+            )
+            events = []
+            for row in rows:
+                event = dict(row)
+                event["payload"] = json.loads(event.pop("payload_json"))
+                events.append(event)
+            return events
+        finally:
+            db.close()
+
+    def acknowledge_event(
+        self, seller: str, partner: str, event_id: str, key: str
+    ) -> dict:
+        """Acknowledge delivery only; publication has its own stronger result."""
+        self._partner(seller, partner)
+
+        def apply(db):
+            row = db.execute(
+                "SELECT kind,state FROM commerce_outbox WHERE event_id=? AND seller_id=? AND partner_id=?",
+                (event_id, seller, partner),
+            ).fetchone()
+            if not row:
+                raise CommerceError("EVENT_NOT_FOUND", 404)
+            if row["kind"] in ("PUBLISH", "UNLIST"):
+                raise CommerceError("VISIBILITY_RESULT_REQUIRED")
+            if row["state"] != "PENDING":
+                raise CommerceError("EVENT_NOT_PENDING")
+            db.execute(
+                "UPDATE commerce_outbox SET state='ACKNOWLEDGED' WHERE event_id=?",
+                (event_id,),
+            )
+            return {"event_id": event_id, "state": "ACKNOWLEDGED"}
+
+        return self._command(
+            seller, f"partner:{partner}", key, {"op": "ack", "event": event_id}, apply
+        )
+
+    def _statement(self, db, seller, order_id, statement_revision):
+        """Project a partner statement without converting it into a bank receipt."""
+        row = db.execute(
+            "SELECT * FROM commerce_statements WHERE seller_id=? AND order_id=? AND statement_revision=?",
+            (seller, order_id, statement_revision),
+        ).fetchone()
+        if not row:
+            raise CommerceError("STATEMENT_NOT_FOUND", 404)
+        result = dict(row)
+        if result["partner_id"] != self._partner(seller):
+            raise CommerceError("PARTNER_REASSIGNMENT_REQUIRED")
+        result["lines"] = json.loads(result.pop("lines_json"))
+        payout = result["reported_payout_paise"]
+        result["variance_paise"] = (
+            None if payout is None else payout - result["expected_net_paise"]
+        )
+        result["currency"] = "INR"
+        current = self._order(db, seller, order_id)
+        result["order_revision_current"] = current["revision"]
+        result["order_changed_since_report"] = (
+            current["revision"] != result["order_revision_at_report"]
+        )
+        return result
+
+    def report_statement(
+        self,
+        seller: str,
+        partner: str,
+        order_id: str,
+        statement_ref: str,
+        expected_revision: int,
+        lines: list[StatementLine],
+        reported_payout_paise: int | None,
+        payout_ref: str | None,
+        key: str,
+    ) -> dict:
+        """Append a verified partner's itemized statement, never initiate payment.
+
+        All amounts are facts from the partner contract, not estimates from AI.
+        A matched report means its arithmetic agrees, not independent bank proof.
+        """
+        self._partner(seller, partner)
+        if not 1 <= len(lines) <= 100 or len({x.reference for x in lines}) != len(
+            lines
+        ):
+            raise CommerceError("INVALID_STATEMENT_LINES", 422)
+        if (reported_payout_paise is None) != (payout_ref is None):
+            raise CommerceError("PAYOUT_REFERENCE_REQUIRED", 422)
+        if reported_payout_paise is not None and (
+            type(reported_payout_paise) is not int
+            or abs(reported_payout_paise) > 10**12
+        ):
+            raise CommerceError("INVALID_PAYOUT_AMOUNT", 422)
+        ordered = sorted(lines, key=lambda line: line.reference)
+        line_records = [x.model_dump() for x in ordered]
+
+        def apply(db):
+            order = self._order(db, seller, order_id)
+            if order["state"] not in (
+                "DELIVERED",
+                "CANCELLED",
+                "RETURNED",
+                "RETURN_REJECTED",
+                "RETURN_REQUESTED",
+            ):
+                raise CommerceError("ORDER_NOT_READY_FOR_STATEMENT")
+            merchandise = [x.amount_paise for x in ordered if x.kind == "MERCHANDISE"]
+            if merchandise != [order["merchandise_total_paise"]]:
+                raise CommerceError("STATEMENT_MERCHANDISE_MISMATCH", 422)
+            latest = (
+                db.execute(
+                    "SELECT MAX(statement_revision) FROM commerce_statements WHERE seller_id=? AND order_id=?",
+                    (seller, order_id),
+                ).fetchone()[0]
+                or 0
+            )
+            if latest != expected_revision:
+                raise CommerceError("STALE_STATEMENT_REVISION")
+            expected_net = sum(x.amount_paise for x in ordered)
+            if abs(expected_net) > 10**12:
+                raise CommerceError("STATEMENT_TOTAL_TOO_LARGE", 422)
+            status = (
+                "AWAITING_PARTNER_PAYOUT"
+                if reported_payout_paise is None
+                else "PARTNER_REPORTED_MATCH"
+                if reported_payout_paise == expected_net
+                else "PARTNER_REPORTED_MISMATCH"
+            )
+            try:
+                db.execute(
+                    "INSERT INTO commerce_statements VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        seller,
+                        order_id,
+                        partner,
+                        latest + 1,
+                        statement_ref,
+                        _json(line_records),
+                        order["revision"],
+                        order["state"],
+                        expected_net,
+                        reported_payout_paise,
+                        payout_ref,
+                        status,
+                        _now(),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise CommerceError("STATEMENT_REFERENCE_CONFLICT") from exc
+            return self._statement(db, seller, order_id, latest + 1)
+
+        return self._command(
+            seller,
+            f"partner:{partner}",
+            key,
+            {
+                "op": "statement",
+                "order": order_id,
+                "ref": statement_ref,
+                "expected": expected_revision,
+                "lines": line_records,
+                "reported_payout_paise": reported_payout_paise,
+                "payout_ref": payout_ref,
+            },
+            apply,
+        )
+
+    def list_earnings(self, seller: str) -> list[dict]:
+        """Return latest reported statement per order; missing data stays missing."""
+        self._partner(seller)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            rows = db.execute(
+                """
+                SELECT order_id,MAX(statement_revision) AS statement_revision
+                FROM commerce_statements WHERE seller_id=? GROUP BY order_id ORDER BY order_id
+            """,
+                (seller,),
+            )
+            return [
+                self._statement(db, seller, r["order_id"], r["statement_revision"])
+                for r in rows
+            ]
+        finally:
+            db.close()
+
+    def statement_history(self, seller: str, order_id: str) -> list[dict]:
+        """Retrieve every immutable statement version for the authenticated seller."""
+        self._partner(seller)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            self._order(db, seller, order_id)
+            rows = db.execute(
+                "SELECT statement_revision FROM commerce_statements WHERE seller_id=? AND order_id=? ORDER BY statement_revision",
+                (seller, order_id),
+            )
+            return [
+                self._statement(db, seller, order_id, r["statement_revision"])
+                for r in rows
+            ]
+        finally:
+            db.close()

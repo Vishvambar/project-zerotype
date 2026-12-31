@@ -29,3 +29,19 @@ jobs:
         run: flutter test test/models/quick_listing_draft_test.dart test/services/quick_listing_store_test.dart test/widgets/quick_listing_flow_test.dart test/services/listing_session_api_test.dart test/widgets/connected_listing_flow_test.dart test/widgets/camera_recovery_test.dart
       - name: Run all existing Flutter regression tests
         run: flutter test
+
+  commerce-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: beckn_backend/requirements.txt
+      - name: Install BPP dependencies
+        run: python -m pip install -r beckn_backend/requirements.txt
+      - name: Run isolated CPU commerce and BPP regression tests
+        working-directory: beckn_backend
+        run: PYTHONPATH=. python -m unittest discover -s tests -v

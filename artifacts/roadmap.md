@@ -25,6 +25,14 @@ receive live orders or payments.
 | Orders and earnings | Honest disconnected/retry states; build typed local fixture-backed presentation only when mock adapter scope is agreed | Live orders, logistics, settlement and dispute APIs require partner/network access |
 | Integration contract | Test fake partner adapter for idempotency, status distinction, replay and consent; do not claim network certification | ONDC partner decision, sandbox access, legal/compliance and certification |
 
+**31 Dec commerce foundation progress:** [Commerce foundation](commerce-foundation.md)
+adds transactional receipt import, prepared-only image staging and controlled
+visibility, multi-line stock reservations and seller/partner order states,
+durable event outbox and read-only partner-reported earnings. 21 CPU backend
+tests pass (15 new + 6 legacy). The router deliberately requires authenticated
+dependencies and is not exposed in the legacy server. Live ONDC, trusted
+identity/receipt wiring, production storage and seller screens remain gates.
+
 Each milestone must include reproducible checks and assumptions reviewed against
 actual source, not only the original design. GPU inference quality, camera device
 behavior, seller acceptance and real network transactions are separate release
