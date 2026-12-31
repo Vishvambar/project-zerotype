@@ -158,3 +158,7 @@ sellers on an ephemeral Kaggle tunnel.
 ## Test-only interactive marketplace simulator
 
 The [simulator companion](simulator/README.md) lets an operator drive synthetic partner events against the same isolated staged database as the real mobile app. See the explicit setup, non-destructive fresh-scenario workflow, and manual test checklist. It remains disabled by default; staging project setup and a subsequent authorized APK are required for physical phone testing.
+
+## Restore and live staging verification
+
+[Operator recovery runbook](ops/RECOVERY.md) covers separate database/Storage backups, aggregate-only metadata verification and the restore acceptance gates. [Read-only hosted smoke](ops/staging_smoke.py) is run only after authorized staging setup using existing synthetic identities; it does not create real catalogue/order records and never prints credentials. Neither script is a hosted deployment or proof of a completed restore.

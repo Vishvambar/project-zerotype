@@ -715,3 +715,27 @@ test('simulator: actual publication results, partner-reported statement correcti
  assert.equal((await supportSeller(db,ticket.case_id,'close',{expected_revision:3,action:'accept_resolution'})).state,'CLOSED');
  assert.equal((await value(db,'SELECT bzs_earnings() AS value'))[0].status,'PARTNER_REPORTED_MATCH');
 });
+
+test('read-only recovery audit detects metadata loss, invalid receipt, orphan and stock inconsistency',async t=>{
+ const db=await fixture();t.after(()=>db.close());
+ const sql=await readFile(new URL('../ops/recovery_audit.sql',import.meta.url),'utf8');
+ const audit=async()=> (await db.query(sql)).rows[0];
+ const clean=await audit();assert.equal(clean.metadata_integrity_pass,true);assert.equal(clean.private_bucket_count,2);assert.equal(clean.legacy_receipts,2);
+ await db.exec(`UPDATE bzs_private.commerce_products SET reserved=1,receipt_hash_version='raw-json-sha256-v1' WHERE seller_id='s1';
+ INSERT INTO bzs_private.intake_sessions(session_id,seller_id,notice_version,language,story_text,manifest,phase) VALUES ('fixture-archive','s1','artisan-intake-v2-storage','mr','','[]','ARCHIVED');
+ INSERT INTO bzs_private.intake_objects(session_id,slot,kind,sha256,bytes,suffix,object_key) VALUES ('fixture-archive',0,'photos',repeat('a',64),20,'.jpg','fixture-raw-missing');
+ INSERT INTO storage.objects(bucket_id,name) VALUES ('bzs-prepared','orphan-prepared');`);
+ const broken=await audit();assert.equal(broken.metadata_integrity_pass,false);assert.equal(broken.reservation_mismatches,1);assert.equal(broken.raw_receipt_hash_mismatches,1);assert.equal(broken.missing_archived_raw_metadata,1);assert.equal(broken.orphan_storage_metadata,1);
+ assert.deepEqual(await audit(),broken); // strictly read-only and stable
+ // A database restore can preserve journal/asset metadata after the object
+ // bytes and even Storage metadata have disappeared.
+ await db.exec(`UPDATE bzs_private.commerce_products SET receipt_json='{"final_price_inr":99.01,"studio_sha256":"${'b'.repeat(64)}"}' WHERE seller_id='s2';
+ INSERT INTO bzs_private.commerce_assets(seller_id,catalog_id,asset_id,sha256,mime_type,width,height,receipt_hash,storage_key,storage_verified_at,validation_version)
+ VALUES ('s2','pot','fixture-missing-asset',repeat('b',64),'image/png',40,40,'hash2','fixture-prepared-missing',current_timestamp,'decoded-no-private-metadata-v1');
+ INSERT INTO bzs_private.media_journal(seller_id,catalog_id,receipt_hash,expected_sha,object_key,phase,committed_at)
+ VALUES ('s2','pot','hash2',repeat('b',64),'fixture-prepared-missing','COMMITTED',current_timestamp),
+ ('s1','pot','hash1',repeat('c',64),'fixture-no-asset','COMMITTED',current_timestamp);
+ UPDATE storage.buckets SET public=TRUE WHERE id='bzs-raw';`);
+ const lost=await audit();assert.equal(lost.missing_prepared_metadata,1);assert.equal(lost.committed_media_without_binding,1);assert.equal(lost.private_bucket_count,1);assert.equal(lost.metadata_integrity_pass,false);
+
+});
