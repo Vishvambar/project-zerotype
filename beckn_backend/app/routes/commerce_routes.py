@@ -21,6 +21,7 @@ from app.commerce import (
     CommerceStore,
     InspectionLine,
     OrderLine,
+    Paise,
     Qty,
     Reason,
     ReturnLine,
@@ -71,6 +72,12 @@ class ExpectedRevision(StrictModel):
 class StockRequest(StrictModel):
     expected_revision: Revision
     on_hand: Qty
+
+
+class PriceRequest(StrictModel):
+    expected_revision: Revision
+    price_paise: Paise
+    confirmed: bool
 
 
 class ReserveRequest(StrictModel):
@@ -292,6 +299,25 @@ def commerce_router(
             catalog_id,
             body.expected_revision,
             body.on_hand,
+            key,
+        )
+
+    @router.post("/catalogue/{catalog_id}/price")
+    def price(
+        catalog_id: ID,
+        body: PriceRequest,
+        key: CommandKey,
+        owner: str = Depends(seller),
+    ):
+        """Reprice only a locally editable product after explicit confirmation."""
+        if body.confirmed is not True:
+            raise HTTPException(422, detail="PRICE_CONFIRMATION_REQUIRED")
+        return _call(
+            store.adjust_price,
+            owner,
+            catalog_id,
+            body.expected_revision,
+            body.price_paise,
             key,
         )
 

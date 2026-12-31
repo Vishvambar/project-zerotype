@@ -553,6 +553,109 @@ class StoreTest(unittest.TestCase):
         order = self.seller_action(order, "pack")
         self.assertEqual(self.partner_event(order, "handoff")["state"], "HANDED_OVER")
 
+    def test_price_edit_preserves_receipt_stock_order_and_external_id(self):
+        p = self.visible()
+        order = self.reserve()
+        p = self.product()
+        self.raises(
+            "PRICE_REQUIRES_CONFIRMED_UNLISTING",
+            self.store.adjust_price,
+            "s1",
+            "pot",
+            p["revision"],
+            18000,
+            self.key(),
+        )
+        intent = self.store.request_visibility(
+            "s1", "pot", p["revision"], False, self.key()
+        )
+        p = self.store.visibility_result(
+            "s1", "p1", "pot", intent["event_id"], False, "UNLISTED", None, self.key()
+        )
+        self.raises(
+            "PRICE_REQUIRES_NO_RESERVATIONS",
+            self.store.adjust_price,
+            "s1",
+            "pot",
+            p["revision"],
+            18000,
+            self.key(),
+        )
+        order = self.seller_action(order, "accept")
+        order = self.seller_action(order, "pack")
+        order = self.partner_event(order, "handoff")
+        before = self.product()
+        key = self.key()
+        after = self.store.adjust_price("s1", "pot", before["revision"], 18000, key)
+        self.assertEqual(after["unit_price_paise"], 18000)
+        self.assertEqual(after["original_approved_price_paise"], 15025)
+        self.assertTrue(after["price_differs_from_original"])
+        for field in (
+            "receipt_hash",
+            "prepared_asset",
+            "source_session_id",
+            "on_hand",
+            "external_id",
+        ):
+            self.assertEqual(before[field], after[field])
+        self.assertEqual(after["status"], "UNLISTED")
+        self.assertEqual(
+            self.store.get_order("s1", order["order_id"])["lines"][0][
+                "unit_price_paise"
+            ],
+            15025,
+        )
+        self.assertEqual(
+            self.store.adjust_price("s1", "pot", before["revision"], 18000, key), after
+        )
+        self.raises(
+            "STALE_REVISION",
+            self.store.adjust_price,
+            "s1",
+            "pot",
+            before["revision"],
+            20000,
+            self.key(),
+        )
+        q = self.store.request_visibility(
+            "s1", "pot", after["revision"], True, self.key()
+        )
+        self.raises(
+            "EXTERNAL_ID_CONFLICT",
+            self.store.visibility_result,
+            "s1",
+            "p1",
+            "pot",
+            q["event_id"],
+            True,
+            "VISIBLE",
+            "different-id",
+            self.key(),
+        )
+        self.store.visibility_result(
+            "s1",
+            "p1",
+            "pot",
+            q["event_id"],
+            True,
+            "VISIBLE",
+            before["external_id"],
+            self.key(),
+        )
+        self.raises(
+            "QUOTE_PRICE_CHANGED",
+            self.store.reserve_order,
+            "s1",
+            "p1",
+            "old-quote",
+            [line()],
+            self.key(),
+        )
+        next_order = self.store.reserve_order(
+            "s1", "p1", "new-quote", [line(price=18000)], self.key()
+        )
+        self.assertEqual(next_order["merchandise_total_paise"], 18000)
+
     def test_multi_line_rollback_and_quote_price(self):
         self.visible("pot", 5)
         self.visible("bowl", 1)
@@ -1523,6 +1626,38 @@ class ApiTest(unittest.TestCase):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.prefix = "/api/v2/commerce"
+
+    def test_price_route_requires_true_boolean_and_seller_scope(self):
+        p = self.send(
+            "/catalogue/import",
+            {"session_id": "session-fixture", "session_revision": 3},
+            "s1",
+            "import-price",
+        )
+        body = {
+            "expected_revision": p["revision"],
+            "price_paise": 15500,
+            "confirmed": True,
+        }
+        for idx, raw in enumerate((False, 1, "true", None)):
+            self.send(
+                "/catalogue/pot/price",
+                {**body, "confirmed": raw},
+                "s1",
+                f"bad-confirm-{idx}",
+                422,
+            )
+        self.send("/catalogue/pot/price", body, "s2", "foreign-price", 404)
+        self.send(
+            "/catalogue/pot/price",
+            {**body, "price_paise": True},
+            "s1",
+            "bad-price",
+            422,
+        )
+        result = self.send("/catalogue/pot/price", body, "s1", "new-price")
+        self.assertEqual(result["unit_price_paise"], 15500)
+        self.assertTrue(result["price_differs_from_original"])
 
     def send(self, path, body, actor, key, expected_status=200):
         response = self.client.post(

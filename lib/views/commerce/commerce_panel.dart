@@ -143,6 +143,7 @@ class _CommercePanelState extends State<CommercePanel> {
     String title, {
     String initial = '',
     bool numeric = false,
+    bool decimal = false,
   }) async {
     String value = initial;
     return showDialog<String>(
@@ -152,8 +153,10 @@ class _CommercePanelState extends State<CommercePanel> {
         content: TextFormField(
           initialValue: initial,
           onChanged: (v) => value = v,
-          keyboardType: numeric ? TextInputType.number : TextInputType.text,
-          maxLength: numeric ? 7 : 300,
+          keyboardType: decimal
+              ? const TextInputType.numberWithOptions(decimal: true)
+              : (numeric ? TextInputType.number : TextInputType.text),
+          maxLength: decimal ? 12 : (numeric ? 7 : 300),
         ),
         actions: [
           TextButton(
@@ -345,6 +348,60 @@ class _CommercePanelState extends State<CommercePanel> {
       Text(
         '${t('Available', 'उपलब्ध', 'उपलब्ध')}: ${row['available'] ?? '—'} · ${t('Reserved', 'आरक्षित', 'राखीव')}: ${row['reserved'] ?? '—'}',
       ),
+      if (row['price_differs_from_original'] == true)
+        Text(
+          t(
+            'Seller-confirmed revised price · original approval preserved',
+            'विक्रेता की पुष्ट नई कीमत · मूल मंज़ूरी सुरक्षित',
+            'विक्रेत्याने पुष्टी केलेली नवीन किंमत · मूळ मंजुरी सुरक्षित',
+          ),
+        ),
+      if (valid &&
+          canPrepare &&
+          row['reserved'] == 0 &&
+          row['unit_price_paise'] is int)
+        TextButton(
+          onPressed: _busy
+              ? null
+              : () async {
+                  final raw = await _input(
+                    t(
+                      'New price in rupees',
+                      'नई कीमत रुपये में',
+                      'नवीन किंमत रुपयांत',
+                    ),
+                    initial: CommerceApi.rupees(row['unit_price_paise'] as int)
+                        .substring(1),
+                    decimal: true,
+                  );
+                  if (!mounted || raw == null) return;
+                  final amount = CommerceApi.parseRupees(
+                    ListingDraft.normalizeDigits(raw),
+                  );
+                  if (amount == null) {
+                    setState(
+                      () => _message = t(
+                        'Enter a valid positive price with up to two decimal places.',
+                        'दो दशमलव तक सही धनात्मक कीमत डालें।',
+                        'दोन दशांशांपर्यंत योग्य धनात्मक किंमत द्या.',
+                      ),
+                    );
+                    return;
+                  }
+                  if (await _confirm(
+                        t(
+                          'Confirm new price?',
+                          'नई कीमत की पुष्टि?',
+                          'नवीन किमतीची पुष्टी?',
+                        ),
+                        '${_money(row['unit_price_paise'])} → ${_money(amount)}\n${t('Existing orders keep their original price. Publication is separate.', 'पुराने ऑर्डर की कीमत नहीं बदलती। प्रकाशन अलग है।', 'जुन्या ऑर्डरची किंमत बदलणार नाही. प्रकाशन वेगळे आहे.')}',
+                      ) &&
+                      mounted) {
+                    await _mutate(() => widget.api.price(id, rev, amount));
+                  }
+                },
+          child: Text(t('Change price', 'कीमत बदलें', 'किंमत बदला')),
+        ),
       if (valid && canPrepare && !ready)
         Text(
           t(

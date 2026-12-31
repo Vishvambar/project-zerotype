@@ -25,6 +25,65 @@ Widget surface(CommerceApi api, CommerceTab tab) => MaterialApp(
 );
 
 void main() {
+  testWidgets('seller explicitly confirms exact local price, not publication', (
+    tester,
+  ) async {
+    var changed = false;
+    var posts = 0;
+    Map<String, dynamic> row() => {
+      'seller_id': 's1',
+      'catalog_id': 'pot',
+      'name': 'Clay pot',
+      'status': 'UNLISTED',
+      'revision': changed ? 3 : 2,
+      'unit_price_paise': changed ? 18050 : 15025,
+      'original_approved_price_paise': 15025,
+      'price_differs_from_original': changed,
+      'available': 5,
+      'reserved': 0,
+      'on_hand': 5,
+      'prepared_asset': {'asset_id': 'asset'},
+    };
+    final api = CommerceApi(
+      'https://commerce.example.test',
+      sellerScope: 's1',
+      credentialProvider: () async => const CommerceCredential('s1', 'fixture'),
+      client: MockClient((request) async {
+        if (request.method == 'POST') {
+          expect(request.url.path, '/api/v2/commerce/catalogue/pot/price');
+          expect(jsonDecode(request.body), {
+            'expected_revision': 2,
+            'price_paise': 18050,
+            'confirmed': true,
+          });
+          posts++;
+          changed = true;
+          return http.Response(jsonEncode(row()), 200);
+        }
+        return http.Response(jsonEncode([row()]), 200);
+      }),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(surface(api, CommerceTab.catalogue));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change price'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '180.50');
+    await tester.tap(find.text('Confirm'));
+    await tester.pumpAndSettle();
+    expect(posts, 0);
+    expect(find.text('Confirm new price?'), findsOneWidget);
+    await tester.tap(find.text('Confirm'));
+    await tester.pumpAndSettle();
+    expect(posts, 1);
+    expect(find.text('Price: ₹180.50'), findsOneWidget);
+    expect(
+      find.text('Seller-confirmed revised price · original approval preserved'),
+      findsOneWidget,
+    );
+    expect(find.text('Request publication'), findsOneWidget);
+  });
+
   testWidgets('partner acceptance is not confirmed visibility', (tester) async {
     final api = CommerceApi(
       'https://commerce.example.test',

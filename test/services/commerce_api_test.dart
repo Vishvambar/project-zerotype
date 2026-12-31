@@ -43,6 +43,24 @@ void main() {
     },
   );
 
+  test('price parser uses exact integer paise and rejects invalid values', () {
+    expect(CommerceApi.parseRupees('150.25'), 15025);
+    expect(CommerceApi.parseRupees('10.5'), 1050);
+    expect(CommerceApi.parseRupees('100000000.00'), 10000000000);
+    for (final invalid in [
+      '-1',
+      '0',
+      '1.001',
+      '1e2',
+      '100000000.01',
+      '₹5',
+      'NaN',
+      '1,000',
+    ]) {
+      expect(CommerceApi.parseRupees(invalid), isNull);
+    }
+  });
+
   test(
     'receipt import contains reference only and no claimed seller id',
     () async {

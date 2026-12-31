@@ -310,3 +310,15 @@ closed. The server continues rejecting same-key/different-payload commands.
 Pending retry UI is session-memory only: after app termination the seller must
 inspect the existing queue before opening a new request. No raw support content
 is written to mobile preferences by this change.
+
+### Explicit seller repricing
+An approved listing's original receipt, source revision and prepared image remain
+unchanged. The seller may set a new price (integer paise, explicit boolean
+confirmation, revision-checked) only while local/rejected/confirmed-unlisted and
+with zero reserved units. Visible or pending inventory cannot be repriced in
+place. Re-publication is a separate request, with the same previously assigned
+external product reference; a different reference is rejected until an actual
+partner migration contract exists. Historical order lines and quoted totals are
+never updated; an old quote after re-publication is rejected. The UI shows a
+seller-confirmed price revision distinct from original AI approval, and exact
+rupees-to-paise parsing rejects rounding, negative and nonnumeric input.

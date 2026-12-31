@@ -431,6 +431,12 @@ class CommerceStore:
         if result["partner_id"] != self._partner(seller):
             raise CommerceError("PARTNER_REASSIGNMENT_REQUIRED")
         approved = json.loads(result.pop("receipt_json"))
+        result["original_approved_price_paise"] = price_to_paise(
+            approved["final_price_inr"]
+        )
+        result["price_differs_from_original"] = (
+            result["unit_price_paise"] != result["original_approved_price_paise"]
+        )
         for field in ("materials", "dimensions", "primary_color"):
             result[field] = approved.get(field)
         asset = db.execute(
@@ -952,7 +958,7 @@ class CommerceStore:
                 if outcome == "REJECTED" and external_id is not None:
                     raise CommerceError("UNEXPECTED_EXTERNAL_ID", 422)
                 if (
-                    product["status"] == "SUBMISSION_ACCEPTED"
+                    product["external_id"] is not None
                     and external_id is not None
                     and external_id != product["external_id"]
                 ):
@@ -1042,6 +1048,45 @@ class CommerceStore:
                 "catalog": catalog_id,
                 "expected": expected,
                 "on_hand": on_hand,
+            },
+            apply,
+        )
+
+    def adjust_price(
+        self, seller: str, catalog_id: str, expected: int, price_paise: int, key: str
+    ) -> dict:
+        """Record an explicit seller-confirmed local price, retaining source evidence."""
+        self._partner(seller)
+        if type(price_paise) is not int or not 0 < price_paise <= 10**10:
+            raise CommerceError("INVALID_PRICE", 422)
+
+        def apply(db):
+            product = self._product(db, seller, catalog_id)
+            self._revision(product, expected)
+            if product["status"] not in ("LOCAL_APPROVED", "UNLISTED", "REJECTED"):
+                raise CommerceError("PRICE_REQUIRES_CONFIRMED_UNLISTING")
+            if product["reserved"]:
+                raise CommerceError("PRICE_REQUIRES_NO_RESERVATIONS")
+            if product["unit_price_paise"] == price_paise:
+                return product
+            db.execute(
+                "UPDATE commerce_products SET unit_price_paise=?,revision=revision+1 WHERE seller_id=? AND catalog_id=?",
+                (price_paise, seller, catalog_id),
+            )
+            # No update is sent to the marketplace until a new seller publication
+            # request and the partner's explicit confirmation. Orders keep their
+            # immutable quoted price; source receipt and media are untouched.
+            return self._product(db, seller, catalog_id)
+
+        return self._command(
+            seller,
+            f"seller:{seller}",
+            key,
+            {
+                "op": "seller_confirmed_price",
+                "catalog": catalog_id,
+                "expected": expected,
+                "price_paise": price_paise,
             },
             apply,
         )

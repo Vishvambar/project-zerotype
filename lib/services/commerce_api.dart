@@ -270,6 +270,27 @@ class CommerceApi {
         {'expected_revision': revision, 'on_hand': onHand},
       );
 
+  /// Seller explicitly confirms a revised price in integer paise.
+  Future<Map<String, dynamic>> price(String id, int revision, int paise) =>
+      _post(
+        ['catalogue', id, 'price'],
+        {
+          'expected_revision': revision,
+          'price_paise': paise,
+          'confirmed': true,
+        },
+      );
+
+  /// Parse a decimal amount without floating-point rounding.
+  static int? parseRupees(String raw) {
+    final match = RegExp(r'^([0-9]{1,9})(?:\.([0-9]{1,2}))?$')
+        .firstMatch(raw.trim());
+    if (match == null) return null;
+    final fraction = (match.group(2) ?? '').padRight(2, '0');
+    final amount = int.parse(match.group(1)!) * 100 + int.parse(fraction);
+    return amount > 0 && amount <= 10000000000 ? amount : null;
+  }
+
   /// Seller-side order action. Cancellation remains pending until partner response.
   Future<Map<String, dynamic>> orderAction(
     String id,
