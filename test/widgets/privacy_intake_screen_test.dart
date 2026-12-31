@@ -27,6 +27,7 @@ void main() {
       };
       final api = CommerceApi(
         'https://fixture.supabase.co/functions/v1/merchant',
+        privacyRequestsEnabled: true,
         sellerScope: 's1',
         credentialProvider: () async => const CommerceCredential(
           's1',
@@ -95,6 +96,7 @@ void main() {
     () async {
       final wrong = CommerceApi(
         'https://fixture.supabase.co/functions/v1/merchant',
+        privacyRequestsEnabled: true,
         sellerScope: 's1',
         credentialProvider: () async => const CommerceCredential(
           's1',
@@ -120,8 +122,26 @@ void main() {
         wrong.privacyIntakes(),
         throwsA(isA<CommerceApiException>()),
       );
+      final stagingWithoutMigration = CommerceApi(
+        'https://fixture.supabase.co/functions/v1/merchant',
+        sellerScope: 's1',
+        credentialProvider: () async =>
+            const CommerceCredential('s1', 'fixture'),
+        client: MockClient(
+          (_) async => throw StateError(
+            'feature must not call undeployed privacy endpoint',
+          ),
+        ),
+      );
+      addTearDown(stagingWithoutMigration.close);
+      expect(stagingWithoutMigration.supportsPrivacyRequests, false);
+      await expectLater(
+        stagingWithoutMigration.privacyIntakes(),
+        throwsA(isA<CommerceApiException>()),
+      );
       final legacy = CommerceApi(
         'https://merchant.example',
+        privacyRequestsEnabled: true,
         sellerScope: 's1',
         credentialProvider: () async =>
             const CommerceCredential('s1', 'fixture'),

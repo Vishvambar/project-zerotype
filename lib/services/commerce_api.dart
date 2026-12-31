@@ -31,6 +31,9 @@ class CommerceApi {
     String endpoint, {
     required this.sellerScope,
     required this.credentialProvider,
+    this.privacyRequestsEnabled = const bool.fromEnvironment(
+      'BAAZARSETU_ENABLE_PRIVACY_REQUESTS',
+    ),
     http.Client? client,
   }) : base = Uri.parse(endpoint.trim()),
        _client = client ?? http.Client() {
@@ -57,6 +60,7 @@ class CommerceApi {
   final String sellerScope;
   final Future<CommerceCredential?> Function() credentialProvider;
   final http.Client _client;
+  final bool privacyRequestsEnabled;
   static const _namespace = '6ba7b811-9dad-11d1-80b4-00c04fd430c8';
   static const _maxResponseBytes = 2 * 1024 * 1024;
 
@@ -597,7 +601,8 @@ class CommerceApi {
   }
 
   /// Privacy withdrawal is a staged Supabase contract, not a legacy pilot API.
-  bool get supportsPrivacyRequests => isSupabaseMerchantEndpoint(base);
+  bool get supportsPrivacyRequests =>
+      privacyRequestsEnabled && isSupabaseMerchantEndpoint(base);
 
   static bool _sessionId(Object? value) =>
       value is String &&
