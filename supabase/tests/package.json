@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --experimental-strip-types --test catalogue.test.mjs edge.test.mjs",
-    "typecheck": "tsc --noEmit --strict --target ES2022 --module esnext --lib ES2023,DOM ../functions/merchant/handler.ts"
+    "typecheck": "tsc --noEmit --strict --target ES2022 --module esnext --lib ES2023,DOM,DOM.Iterable ../functions/merchant/handler.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.4",

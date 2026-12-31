@@ -40,7 +40,7 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
  $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
  INSERT INTO auth.users VALUES ('${S}'),('${P}');`);
- for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql']) {
+ for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql']) {
   await setup.query(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
  }
  await setup.query(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1');
@@ -80,5 +80,24 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
  for(const r of returns) assert.equal(r.rows[0].value.state,'COMPLETED');
  const final=(await setup.query("SELECT on_hand,reserved FROM bzs_private.commerce_products")).rows[0];
  assert.deepEqual(final,{on_hand:1,reserved:0});
+
+ // Native PostgreSQL also executes the publication, reconciliation, reporting
+ // and support paths; these are partner fixture outcomes, never live ONDC.
+ let report=await seller.query("SELECT bzs_operations() AS value");
+ assert.equal(report.rows[0].value.reservation_mismatch_count,0);
+ const statement={statement_ref:'native-fixture',expected_statement_revision:0,lines:[{reference:'gross',kind:'MERCHANDISE',amount_paise:15025},{reference:'fee',kind:'FEE',amount_paise:-500}],reported_payout_paise:14000,payout_ref:'fixture-payout'};
+ const recorded=await workers[0].query("SELECT bzs_report_statement('s1',$1,'statement1',$2::jsonb) AS value",[order,JSON.stringify(statement)]);
+ assert.equal(recorded.rows[0].value.variance_paise,-525);
+ const earn=await seller.query("SELECT bzs_earnings() AS value");assert.equal(earn.rows[0].value[0].status,'PARTNER_REPORTED_MISMATCH');
+ const ticket=await seller.query("SELECT bzs_support_open('ticket1',$1::jsonb) AS value",[JSON.stringify({category:'settlement',summary:'fixture report differs',order_id:order})]);
+ const caseId=ticket.rows[0].value.case_id;
+ await workers[0].query("SELECT bzs_partner_support_action('s1',$1,'propose',$2::jsonb)",[caseId,JSON.stringify({expected_revision:1,action:'propose_resolution',note:'fixture correction'})]);
+ const closed=await seller.query("SELECT bzs_support_action($1,'close',$2::jsonb) AS value",[caseId,JSON.stringify({expected_revision:2,action:'accept_resolution'})]);
+ assert.equal(closed.rows[0].value.state,'CLOSED');
+ const product=(await seller.query("SELECT bzs_get_product('pot') AS value")).rows[0].value;
+ const unlist=(await seller.query("SELECT bzs_visibility_request('pot','unlist',$1::jsonb) AS value",[JSON.stringify({expected_revision:product.revision,visible:false})])).rows[0].value;
+ const unlisted=(await workers[0].query("SELECT bzs_visibility_result('s1','pot','unlisted',$1::jsonb) AS value",[JSON.stringify({event_id:unlist.event_id,visible:false,outcome:'UNLISTED'})])).rows[0].value;
+ assert.equal(unlisted.status,'UNLISTED');
+ await assert.rejects(workers[0].query("SELECT bzs_partner_product('s1','pot')"),/PRODUCT_NOT_AUTHORIZED/);
 
 });

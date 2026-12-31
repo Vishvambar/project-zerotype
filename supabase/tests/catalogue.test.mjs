@@ -17,7 +17,7 @@ async function fixture() {
   CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
     $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
   INSERT INTO auth.users VALUES ('${S1}'),('${S2}'),('${UNKNOWN}'),('${P1}'),('${P2}');`);
-  for (const f of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql']) {
+  for (const f of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql']) {
     await db.exec(await readFile(new URL('../migrations/'+f,import.meta.url),'utf8'));
   }
   await db.exec(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1'),('s2','p2');
@@ -321,4 +321,142 @@ test('damaged return never increases stock; rejected request permits later eligi
  assert.equal((await value(db,"SELECT bzs_get_product('pot') AS value")).on_hand,4);
  const order=await value(db,"SELECT bzs_get_order('damaged') AS value");
  assert.equal(order.return_summary.returned_units,1);assert.equal(order.return_summary.restocked_units,0);
+});
+
+async function visibility(db,key,body) {return value(db,"SELECT bzs_visibility_request('pot',$1,$2::jsonb) AS value",[key,JSON.stringify(body)]);}
+async function visibilityResult(db,key,body,seller='s1') {return value(db,"SELECT bzs_visibility_result($1,'pot',$2,$3::jsonb) AS value",[seller,key,JSON.stringify(body)]);}
+test('publication intent needs exact prepared bytes; ACCEPTED is not VISIBLE; unlisting revokes partner product read',async t=>{
+ const db=await fixture();t.after(()=>db.close());await login(db,S1);
+ await assert.rejects(visibility(db,'missing',{expected_revision:1,visible:true}),/PREPARED_MEDIA_REQUIRED/);
+ await login(db,P1);await assert.rejects(db.query("SELECT bzs_partner_product('s1','pot')"),/PRODUCT_NOT_AUTHORIZED/);
+ await db.exec('RESET ROLE');
+ const bytes=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAL0lEQVR4nO3NAQ0AAAQAMMTRW08xbPYXeE53XKiTVSwWi8VisVgsFovFYrFY/DReapQBSSK965AAAAAASUVORK5CYII=','base64'));
+ // Operator-seeded actual synthetic PNG, not a live private AI receipt import.
+ await db.query("INSERT INTO bzs_private.commerce_assets VALUES ('s1','pot','asset1',encode(sha256($1::bytea),'hex'),'image/png',40,40,$1::bytea,'hash1')",[bytes]);
+ await login(db,S1);
+ await assert.rejects(visibility(db,'missing-ref',{expected_revision:1,visible:true}),/PREPARED_MEDIA_REQUIRED/);
+ await db.exec('RESET ROLE');
+ await db.exec(`UPDATE bzs_private.commerce_products SET receipt_json=(receipt_json::jsonb||'{"studio_image_url":"/private/fixture/prepared.png"}'::jsonb)::text WHERE seller_id='s1'`);
+ await db.query("UPDATE bzs_private.commerce_assets SET data=$1::bytea WHERE asset_id='asset1'",[new Uint8Array([1,2,3])]);
+ await login(db,S1);
+ await assert.rejects(visibility(db,'tampered',{expected_revision:1,visible:true}),/PREPARED_MEDIA_REQUIRED/);
+ await db.exec('RESET ROLE');
+ await db.query("UPDATE bzs_private.commerce_assets SET data=$1::bytea WHERE asset_id='asset1'",[bytes]);
+ await login(db,S1);
+ const intent=await visibility(db,'publish',{expected_revision:1,visible:true});
+ assert.equal(intent.product.status,'SUBMISSION_PENDING');assert.deepEqual(await visibility(db,'publish',{expected_revision:1,visible:true}),intent);
+ await login(db,P1);
+ const page=await value(db,"SELECT bzs_partner_events('s1') AS value");assert.equal(page.items.length,1);
+ assert.equal(page.items[0].event_id,intent.event_id);assert.equal(page.items[0].payload.receipt_hash,undefined);
+ assert.equal(page.items[0].event_seq,undefined);
+ const publicRecord=await value(db,"SELECT bzs_partner_product('s1','pot') AS value");
+ assert.equal(publicRecord.source_session_id,undefined);assert.equal(publicRecord.receipt_hash,undefined);
+ await assert.rejects(db.query("SELECT bzs_ack_event('s1',$1,'ack')",[intent.event_id]),/VISIBILITY_RESULT_REQUIRED/);
+ await login(db,P2);await assert.rejects(visibilityResult(db,'foreign',{event_id:intent.event_id,visible:true,outcome:'VISIBLE',external_id:'ext'}),/NOT_FOUND_OR_NOT_AUTHORIZED/);
+ await login(db,P1);
+ const accepted=await visibilityResult(db,'accepted',{event_id:intent.event_id,visible:true,outcome:'ACCEPTED',external_id:'ext'});
+ assert.equal(accepted.status,'SUBMISSION_ACCEPTED');
+ await assert.rejects(reserve(db,'early',{order_id:'early',lines:[{catalog_id:'pot',quantity:1,unit_price_paise:15025}]}),/PRODUCT_NOT_VISIBLE/);
+ assert.equal((await value(db,"SELECT bzs_partner_events('s1') AS value")).items.length,1);
+ const approved=await visibilityResult(db,'visible',{event_id:intent.event_id,visible:true,outcome:'VISIBLE',external_id:'ext'});
+ assert.equal(approved.status,'VISIBLE');assert.equal((await value(db,"SELECT bzs_partner_events('s1') AS value")).items.length,0);
+ await login(db,S1);
+ const unlist=await visibility(db,'unlist',{expected_revision:approved.revision,visible:false});
+ assert.equal(unlist.product.status,'UNLIST_PENDING');
+ await login(db,P1);
+ await visibilityResult(db,'unlisted',{event_id:unlist.event_id,visible:false,outcome:'UNLISTED'});
+ await assert.rejects(db.query("SELECT bzs_partner_product('s1','pot')"),/PRODUCT_NOT_AUTHORIZED/);
+ assert.equal((await value(db,"SELECT bzs_partner_records('s1','catalogue') AS value")).records.length,0);
+});
+
+test('outbox cursor survives ack and is bound to seller; bounded pages and exact event replay',async t=>{
+ const db=await fixture();t.after(()=>db.close());await db.exec("UPDATE bzs_private.commerce_products SET status='VISIBLE',external_id='ext' WHERE seller_id='s1'");
+ await login(db,S1);
+ await command(db,'s1','stock',{expected_revision:1,on_hand:6});
+ await command(db,'s2','stock',{expected_revision:2,on_hand:7});
+ await command(db,'s3','stock',{expected_revision:3,on_hand:8});
+ await login(db,P1);
+ const p1=await value(db,"SELECT bzs_partner_events('s1',null,2) AS value");
+ assert.equal(p1.items.length,2);assert.equal(p1.next_cursor,p1.items[1].event_id);
+ const ack=await value(db,"SELECT bzs_ack_event('s1',$1,'ack') AS value",[p1.next_cursor]);
+ assert.deepEqual(await value(db,"SELECT bzs_ack_event('s1',$1,'ack') AS value",[p1.next_cursor]),ack);
+ const p2=await value(db,"SELECT bzs_partner_events('s1',$1,2) AS value",[p1.next_cursor]);
+ assert.equal(p2.items.length,1);assert.equal(p2.items[0].payload.available,8);assert.equal(p2.next_cursor,null);
+ await assert.rejects(db.query("SELECT bzs_partner_events('s1','random',2)"),/EVENT_CURSOR_NOT_FOUND/);
+ await login(db,P2);await assert.rejects(db.query("SELECT bzs_partner_events('s1',null,2)"),/NOT_FOUND_OR_NOT_AUTHORIZED/);
+});
+
+async function statement(db,key,order,body,seller='s1'){
+ return value(db,'SELECT bzs_report_statement($1,$2,$3,$4::jsonb) AS value',[seller,order,key,JSON.stringify(body)]);
+}
+test('exact append-only statements: mismatch visibility, corrected revision, no bank payout assertion',async t=>{
+ const db=await fixture();t.after(()=>db.close());await db.exec("UPDATE bzs_private.commerce_products SET status='VISIBLE',external_id='ext' WHERE seller_id='s1'");
+ await login(db,P1);await reserve(db,'reserve',{order_id:'earn',lines:[{catalog_id:'pot',quantity:2,unit_price_paise:15025}]});
+ const lines=[{reference:'merch',kind:'MERCHANDISE',amount_paise:30050},{reference:'fee',kind:'FEE',amount_paise:-500}];
+ const body={statement_ref:'stmt1',expected_statement_revision:0,lines,reported_payout_paise:29000,payout_ref:'synthetic-payout-ref'};
+ await assert.rejects(statement(db,'premature','earn',body),/ORDER_NOT_READY_FOR_STATEMENT/);
+ await login(db,S1);await sellerAction(db,'accept','earn',{expected_revision:1,action:'accept'});await sellerAction(db,'pack','earn',{expected_revision:2,action:'pack'});
+ await assert.rejects(statement(db,'self-report','earn',body),/PARTNER_AUTH_REQUIRED/);
+ await login(db,P1);await partnerEvent(db,'hand','earn',{expected_revision:3,event:'handoff'});await partnerEvent(db,'deliver','earn',{expected_revision:4,event:'deliver'});
+ await assert.rejects(statement(db,'wrong-gross','earn',{...body,lines:[{...lines[0],amount_paise:1}]}),/STATEMENT_MERCHANDISE_MISMATCH/);
+ await assert.rejects(statement(db,'missing-ref','earn',{...body,payout_ref:null}),/PAYOUT_REFERENCE_REQUIRED/);
+ const first=await statement(db,'report1','earn',body);
+ assert.equal(first.status,'PARTNER_REPORTED_MISMATCH');assert.equal(first.expected_net_paise,29550);assert.equal(first.variance_paise,-550);assert.equal(first.currency,'INR');
+ assert.deepEqual(await statement(db,'report1','earn',{...body,lines:[...lines].reverse()}),first);
+ await assert.rejects(statement(db,'stale','earn',{...body,statement_ref:'stmt2'}),/STALE_STATEMENT_REVISION/);
+ const correction={...body,statement_ref:'stmt2',expected_statement_revision:1,reported_payout_paise:29550,payout_ref:'corrected-report'};
+ const corrected=await statement(db,'report2','earn',correction);
+ assert.equal(corrected.status,'PARTNER_REPORTED_MATCH');assert.equal(corrected.variance_paise,0);
+ assert.equal(corrected.statement_revision,2);assert.equal(corrected.bank_verified,undefined);
+ await login(db,S1);
+ assert.deepEqual(await value(db,'SELECT bzs_earnings() AS value'),[corrected]);
+ assert.deepEqual(await value(db,"SELECT bzs_seller_statements('earn') AS value"),[first,corrected]);
+ await login(db,P1);assert.deepEqual(await value(db,"SELECT bzs_partner_statements('s1','earn') AS value"),[first,corrected]);
+ await partnerCase(db,'return','earn','r1','return_request',{expected_order_revision:5,reason:'return',lines:[{catalog_id:'pot',quantity:1}]});
+ await login(db,S1);
+ const updated=await value(db,'SELECT bzs_earnings() AS value');
+ assert.equal(updated[0].order_changed_since_report,true);assert.equal(updated[0].expected_net_paise,29550);
+ await login(db,S2);assert.deepEqual(await value(db,'SELECT bzs_earnings() AS value'),[]);
+});
+
+async function supportOpen(db,key,body){return value(db,'SELECT bzs_support_open($1,$2::jsonb) AS value',[key,JSON.stringify(body)]);}
+async function supportSeller(db,id,key,body){return value(db,'SELECT bzs_support_action($1,$2,$3::jsonb) AS value',[id,key,JSON.stringify(body)]);}
+async function supportPartner(db,id,key,body,seller='s1'){return value(db,'SELECT bzs_partner_support_action($1,$2,$3,$4::jsonb) AS value',[seller,id,key,JSON.stringify(body)]);}
+test('support intent ID, exact replay, independent ticket and seller-only closure; stock untouched',async t=>{
+ const db=await fixture();t.after(()=>db.close());await login(db,S1);
+ const original={category:'listing',summary:'Need help with my pot',catalog_id:'pot'};
+ const first=await supportOpen(db,'ticket1',original);assert.equal(first.state,'OPEN');
+ assert.deepEqual(await supportOpen(db,'ticket1',original),first);
+ const second=await supportOpen(db,'ticket2',original);assert.notEqual(first.case_id,second.case_id);
+ await assert.rejects(supportOpen(db,'ticket1',{...original,summary:'Changed'}),/IDEMPOTENCY_CONFLICT/);
+ await assert.rejects(supportSeller(db,first.case_id,'early',{expected_revision:1,action:'accept_resolution'}),/INVALID_SUPPORT_TRANSITION/);
+ await login(db,P2);await assert.rejects(supportPartner(db,first.case_id,'foreign',{expected_revision:1,action:'acknowledge'}),/NOT_FOUND_OR_NOT_AUTHORIZED/);
+ await login(db,P1);
+ await supportPartner(db,first.case_id,'ack',{expected_revision:1,action:'acknowledge'});
+ await supportPartner(db,first.case_id,'link',{expected_revision:2,action:'link_partner_reference',reference:'fixture-igm-ref'});
+ const proposed=await supportPartner(db,first.case_id,'propose',{expected_revision:3,action:'propose_resolution',note:'Proposed fix'});
+ assert.equal(proposed.state,'PROPOSED');assert.equal(proposed.partner_reported_reference,'fixture-igm-ref');
+ await assert.rejects(supportPartner(db,first.case_id,'bad-close',{expected_revision:4,action:'accept_resolution'}),/INVALID_SUPPORT_TRANSITION/);
+ await login(db,S1);
+ const closed=await supportSeller(db,first.case_id,'close',{expected_revision:4,action:'accept_resolution'});
+ assert.equal(closed.state,'CLOSED');assert.equal(closed.actions.length,5);
+ assert.deepEqual(await supportSeller(db,first.case_id,'close',{expected_revision:4,action:'accept_resolution'}),closed);
+ await assert.rejects(supportSeller(db,first.case_id,'closed',{expected_revision:5,action:'request_escalation',note:'late'}),/SUPPORT_CASE_CLOSED/);
+ assert.equal((await value(db,'SELECT bzs_support_list() AS value')).length,2);
+ const product=await value(db,"SELECT bzs_get_product('pot') AS value");assert.equal(product.on_hand,5);assert.equal(product.reserved,0);
+ await login(db,S2);await assert.rejects(db.query('SELECT bzs_support_get($1)',[first.case_id]),/SUPPORT_CASE_NOT_FOUND/);
+});
+
+test('reconciliation exposes stale/mismatched state without releasing stock; tenant scope',async t=>{
+ const db=await fixture();t.after(()=>db.close());await db.exec("UPDATE bzs_private.commerce_products SET status='VISIBLE',external_id='ext' WHERE seller_id='s1'");
+ await login(db,P1);await reserve(db,'reserve',{order_id:'reconcile',lines:[{catalog_id:'pot',quantity:2,unit_price_paise:15025}]});
+ await login(db,S1);assert.equal((await value(db,'SELECT bzs_operations() AS value')).requires_attention,false);
+ await db.exec('RESET ROLE');
+ await db.exec("UPDATE bzs_private.commerce_products SET reserved=1 WHERE seller_id='s1'; UPDATE bzs_private.commerce_orders SET created_at='2020-01-01T00:00:00+00:00' WHERE seller_id='s1'; UPDATE bzs_private.commerce_outbox SET created_at='2020-01-01T00:00:00+00:00' WHERE seller_id='s1'");
+ await login(db,S1);
+ const report=await value(db,'SELECT bzs_operations(24) AS value');
+ assert.equal(report.reservation_mismatch_count,1);assert.deepEqual(report.reservation_mismatches,[{catalog_id:'pot',on_hand:5,reserved:1,expected_reserved:2}]);assert.equal(report.aged_open_order_count,1);assert.equal(report.aged_pending_event_count,1);assert.equal(report.requires_attention,true);
+ assert.equal((await value(db,"SELECT bzs_get_product('pot') AS value")).reserved,1);
+ await login(db,P1);assert.equal((await value(db,"SELECT bzs_partner_operations('s1') AS value")).reservation_mismatch_count,1);
+ await login(db,S2);assert.equal((await value(db,'SELECT bzs_operations() AS value')).requires_attention,false);
 });

@@ -74,3 +74,38 @@ test('unknown upstream failure is sanitized; privileged configuration refused',a
  const forgedRole='eyJhbGciOiJub25lIn0.'+btoa(JSON.stringify({role:'service_role'}))+'.signature';
  assert.throws(()=>createMerchantHandler({url:origin,publishableKey:forgedRole}),/Non-publishable/);
 });
+
+test('partner pagination and visibility intent route to exact RPCs; unknown query rejected',async()=>{
+ const f=fixture();
+ assert.equal((await f.handler(request('partners/s1/events/page?limit=2&after=abc'))).status,200);
+ assert.deepEqual(JSON.parse(f.calls[1].init.body),{p_seller:'s1',p_after:'abc',p_limit:2});
+ assert.equal(f.calls[1].url,origin+'/rest/v1/rpc/bzs_partner_events');
+ assert.equal((await f.handler(request('partners/s1/catalogue?limit=1&limit=2'))).status,422);
+ assert.equal((await f.handler(request('catalogue/pot/visibility',{expected_revision:1,visible:true}))).status,200);
+ assert.equal(f.calls.at(-1).url,origin+'/rest/v1/rpc/bzs_visibility_request');
+ const req=new Request(root+'partners/s1/events/abc/ack',{method:'POST',headers:{Authorization:'Bearer fixture-user-token','Idempotency-Key':'ack'}});
+ assert.equal((await f.handler(req)).status,200);
+ assert.equal(f.calls.at(-1).url,origin+'/rest/v1/rpc/bzs_ack_event');
+});
+
+test('earnings, immutable statement history and partner report routes are scoped RPC calls',async()=>{
+ const f=fixture();
+ await f.handler(request('earnings')); assert.equal(f.calls.at(-1).url,origin+'/rest/v1/rpc/bzs_earnings');
+ await f.handler(request('orders/o1/statements')); assert.equal(f.calls.at(-1).url,origin+'/rest/v1/rpc/bzs_seller_statements');
+ await f.handler(request('partners/s1/orders/o1/statement',{statement_ref:'x'}));
+ assert.equal(f.calls.at(-1).url,origin+'/rest/v1/rpc/bzs_report_statement');
+ assert.equal(JSON.parse(f.calls.at(-1).init.body).p_seller,'s1');
+});
+
+test('seller support and partner response routes never pass privileged credentials',async()=>{
+ const f=fixture();
+ await f.handler(request('support',{category:'technical',summary:'fixture'}));assert.equal(f.calls.at(-1).url,origin+'/rest/v1/rpc/bzs_support_open');
+ await f.handler(request('support/t1/action',{expected_revision:1,action:'provide_info',note:'fixture'}));assert.equal(f.calls.at(-1).url,origin+'/rest/v1/rpc/bzs_support_action');
+ await f.handler(request('partners/s1/support/t1/action',{expected_revision:1,action:'acknowledge'}));assert.equal(f.calls.at(-1).url,origin+'/rest/v1/rpc/bzs_partner_support_action');
+});
+
+test('operations read supports bounded age window only',async()=>{
+ const f=fixture();await f.handler(request('operations?older_than_hours=48'));
+ assert.deepEqual(JSON.parse(f.calls.at(-1).init.body),{p_hours:48});
+ const r=await f.handler(request('operations?older_than_hours=999'));assert.equal(r.status,422);
+});

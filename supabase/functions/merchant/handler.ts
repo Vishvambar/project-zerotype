@@ -1,7 +1,7 @@
 // Supabase-only staging HTTP adapter. No service role key is needed for these
 // seller/partner RPCs. Verified user JWT is forwarded unchanged to PostgREST.
 type JsonObject = Record<string, unknown>;
-type Rpc = { name: string; args: JsonObject };
+type Rpc = { name: string; args: JsonObject; itemsOnly?: boolean };
 type Config = { url: string; publishableKey: string };
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const MAX_BODY = 65_536;
@@ -25,7 +25,16 @@ const ERRORS: Record<string, number> = {
   CANCEL_CASE_LIMIT: 409, CANCEL_QUANTITY_EXCEEDED: 409, INVALID_CANCEL_CASE_TRANSITION: 409,
   RETURN_REQUIRES_DELIVERED_ORDER: 409, RETURN_CASE_EXISTS: 409, RETURN_CASE_LIMIT: 409,
   RETURN_QUANTITY_EXCEEDED: 409, RETURN_NOT_RECEIVED: 409, INVALID_ITEM_RETURN_TRANSITION: 409,
-  ORDER_LIFECYCLE_NOT_PORTED: 409,
+  ORDER_LIFECYCLE_NOT_PORTED: 409, PRODUCT_NOT_AUTHORIZED: 404, EVENT_NOT_FOUND: 404, EVENT_CURSOR_NOT_FOUND: 404,
+  NOT_PUBLISHABLE: 409, PREPARED_MEDIA_REQUIRED: 409, NOT_VISIBLE: 409, EVENT_NOT_PENDING: 409,
+  PUBLICATION_STATE_CONFLICT: 409, EXTERNAL_ID_CONFLICT: 409, PUBLICATION_ALREADY_ACCEPTED: 409,
+  VISIBILITY_RESULT_REQUIRED: 409, INVALID_VISIBILITY_OUTCOME: 422, EXTERNAL_ID_REQUIRED: 422,
+  UNEXPECTED_EXTERNAL_ID: 422, INVALID_PAGE_LIMIT: 422, INVALID_EVENT_PAGE_SIZE: 422, INVALID_PARTNER_RECORD_KIND: 422,
+  STATEMENT_NOT_FOUND: 404, INVALID_STATEMENT_LINES: 422, PAYOUT_REFERENCE_REQUIRED: 422,
+  INVALID_PAYOUT_AMOUNT: 422, STATEMENT_MERCHANDISE_MISMATCH: 422, STATEMENT_TOTAL_TOO_LARGE: 422,
+  ORDER_NOT_READY_FOR_STATEMENT: 409, STALE_STATEMENT_REVISION: 409, STATEMENT_REFERENCE_CONFLICT: 409,
+  SUPPORT_CASE_NOT_FOUND: 404, INVALID_SUPPORT_REQUEST: 422, INVALID_SUPPORT_NOTE: 422, INVALID_SUPPORT_REFERENCE: 422,
+  SUPPORT_CASE_CLOSED: 409, INVALID_SUPPORT_TRANSITION: 409, INVALID_RECONCILIATION_WINDOW: 422,
 };
 class InputError extends Error {
   readonly status: number;
@@ -83,7 +92,6 @@ async function commandInput(request: Request): Promise<{ key: string; body: Json
 /** Translate only known routes, without forwarding arbitrary RPC names or tenant metadata. */
 async function route(request: Request): Promise<Rpc> {
   const u = new URL(request.url);
-  if (u.search) throw new InputError(422, "INVALID_COMMAND");
   // Supabase gateway can preserve the function name; no arbitrary prefixes accepted.
   const prefix = ["/functions/v1/merchant/api/v2/commerce/", "/merchant/api/v2/commerce/", "/api/v2/commerce/"].find(x => u.pathname.startsWith(x));
   if (!prefix) throw new InputError(404, "NOT_FOUND");
@@ -92,7 +100,35 @@ async function route(request: Request): Promise<Rpc> {
   if (!parts.every(x => ID.test(x))) throw new InputError(422, "INVALID_COMMAND");
   const [a,b,c,d,e,f,g] = parts;
   const n = parts.length;
+  const isRecords=request.method==="GET"&&a==="partners"&&n===3&&["catalogue","orders"].includes(c);
+  const isEventPage=request.method==="GET"&&a==="partners"&&n===4&&c==="events"&&d==="page";
+  const page=(defaultLimit:number)=>{
+    for(const key of u.searchParams.keys()) if(!["after","limit"].includes(key)||u.searchParams.getAll(key).length!==1) throw new InputError(422,"INVALID_COMMAND");
+    const limit=u.searchParams.get("limit");const after=u.searchParams.get("after");
+    if(limit!==null&&(!/^[0-9]{1,3}$/.test(limit)||Number(limit)<1||Number(limit)>100))throw new InputError(422,"INVALID_PAGE_LIMIT");
+    return {p_after:after===null?null:id(after),p_limit:limit===null?defaultLimit:Number(limit)};
+  };
+  const isOperations=request.method==="GET"&&(a==="operations"&&n===1||a==="partners"&&c==="operations"&&n===3);
+  if(isOperations){
+    for(const key of u.searchParams.keys())if(key!=="older_than_hours"||u.searchParams.getAll(key).length!==1)throw new InputError(422,"INVALID_COMMAND");
+    const h=u.searchParams.get("older_than_hours");
+    if(h!==null&&(!/^[0-9]{1,3}$/.test(h)||Number(h)<1||Number(h)>168))throw new InputError(422,"INVALID_RECONCILIATION_WINDOW");
+    return a==="operations"?{name:"bzs_operations",args:{p_hours:h===null?24:Number(h)}}:{name:"bzs_partner_operations",args:{p_seller:b,p_hours:h===null?24:Number(h)}};
+  }
+  if(u.search&&!isRecords&&!isEventPage)throw new InputError(422,"INVALID_COMMAND");
   if (request.method === "GET") {
+    if(isRecords)return {name:"bzs_partner_records",args:{p_seller:b,p_kind:c,...page(50)}};
+    if(isEventPage)return {name:"bzs_partner_events",args:{p_seller:b,...page(100)}};
+    if(a==="partners"&&n===3&&c==="events")return {name:"bzs_partner_events",args:{p_seller:b,p_after:null,p_limit:100},itemsOnly:true};
+    if(a==="partners"&&n===4&&c==="catalogue")return {name:"bzs_partner_product",args:{p_seller:b,p_catalog:d}};
+    if(a==="partners"&&n===4&&c==="orders")return {name:"bzs_partner_order",args:{p_seller:b,p_order:d}};
+    if (a==="support"&&n===1)return {name:"bzs_support_list",args:{}};
+    if (a==="support"&&n===2)return {name:"bzs_support_get",args:{p_case:b}};
+    if (a==="partners"&&c==="support"&&n===3)return {name:"bzs_partner_support_list",args:{p_seller:b}};
+    if (a==="partners"&&c==="support"&&n===4)return {name:"bzs_partner_support_get",args:{p_seller:b,p_case:d}};
+    if (a==="earnings"&&n===1)return {name:"bzs_earnings",args:{}};
+    if (a==="orders"&&n===3&&c==="statements")return {name:"bzs_seller_statements",args:{p_order:b}};
+    if (a==="partners"&&c==="orders"&&n===5&&e==="statements")return {name:"bzs_partner_statements",args:{p_seller:b,p_order:d}};
     if (a === "me" && n === 1) return {name:"bzs_me",args:{}};
     if (a === "catalogue" && n === 1) return {name:"bzs_catalogue",args:{}};
     if (a === "catalogue" && n === 2) return {name:"bzs_get_product",args:{p_catalog:b}};
@@ -105,7 +141,17 @@ async function route(request: Request): Promise<Rpc> {
     throw new InputError(501,"NOT_PORTED");
   }
   if (request.method !== "POST") throw new InputError(405,"METHOD_NOT_ALLOWED");
+  if(a==="partners"&&c==="events"&&n===5&&e==="ack"){
+    const key=id(request.headers.get("Idempotency-Key"));
+    if(request.body!==null){const data=await boundedText(request.body,MAX_BODY);if(data.trim()!==""&&data.trim()!=="{}")throw new InputError(422,"INVALID_COMMAND");}
+    return {name:"bzs_ack_event",args:{p_seller:b,p_event:d,p_key:key}};
+  }
   const {key,body}=await commandInput(request);
+  if(a==="support"&&n===1)return {name:"bzs_support_open",args:{p_key:key,p_body:body}};
+  if(a==="support"&&n===3&&c==="action")return {name:"bzs_support_action",args:{p_case:b,p_key:key,p_body:body}};
+  if(a==="partners"&&c==="support"&&n===5&&e==="action")return {name:"bzs_partner_support_action",args:{p_seller:b,p_case:d,p_key:key,p_body:body}};
+  if(a==="catalogue"&&n===3&&c==="visibility")return {name:"bzs_visibility_request",args:{p_catalog:b,p_key:key,p_body:body}};
+  if(a==="partners"&&c==="catalogue"&&n===5&&e==="visibility-result")return {name:"bzs_visibility_result",args:{p_seller:b,p_catalog:d,p_key:key,p_body:body}};
   if (a==="catalogue" && n===3 && ["stock","price"].includes(c))
     return {name:"bzs_catalogue_command",args:{p_catalog:b,p_key:key,p_operation:c,p_body:body}};
   if (a==="orders" && n===3 && c==="action")
@@ -118,6 +164,7 @@ async function route(request: Request): Promise<Rpc> {
     return {name:"bzs_seller_case_command",args:{p_order:b,p_case:d,p_key:key,p_action:"return_inspect",p_body:body}};
   if (a==="partners" && c==="orders") {
     if (n===4 && d==="reserve") return {name:"bzs_reserve_order",args:{p_seller:b,p_key:key,p_body:body}};
+    if (n===5 && e==="statement")return {name:"bzs_report_statement",args:{p_seller:b,p_order:d,p_key:key,p_body:body}};
     if (n===5 && e==="event") return {name:"bzs_partner_order_event",args:{p_seller:b,p_order:d,p_key:key,p_body:body}};
     if (n===5 && ["cancellations","returns"].includes(e)) {
       const {case_id,...rest}=body;
@@ -160,7 +207,7 @@ export function createMerchantHandler(config: Config, transport: typeof fetch = 
         method:"POST",headers:{...upstreamHeaders,"Content-Type":"application/json"},body:JSON.stringify(rpc.args),redirect:"error",signal:AbortSignal.timeout(12000),
       });
       const data=JSON.parse(await boundedText(result.body,MAX_RESPONSE));
-      if (result.ok) return json(data);
+      if (result.ok) return json(rpc.itemsOnly ? data.items : data);
       const safe=typeof data?.message==="string" && Object.hasOwn(ERRORS,data.message)?data.message:null;
       if (safe) return json({detail:safe},ERRORS[safe]);
       return json({detail:result.status===401?"SELLER_AUTH_REQUIRED":"COMMERCE_UNAVAILABLE"},result.status===401?401:503);
