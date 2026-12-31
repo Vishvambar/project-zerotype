@@ -188,3 +188,20 @@ or legally sufficient consent. Withdrawal/cancellation, data erasure,
 operator privacy contact, processor agreements and retention implementation
 remain separate launch requirements. No real media or credentials are collected
 by these tests.
+
+## Partner reconciliation and bounded event delivery
+`GET /api/v2/commerce/operations` and
+`GET /api/v2/commerce/partners/{seller_id}/operations` expose a read-only local
+snapshot of reserved quantity mismatches, long-pending open orders (24-hour
+default diagnostic, not a partner SLA), pending cancellations, aged outbox
+events, and unresolved events for cancelled orders. The seller Orders tab
+offers a one-tap check and explains that reservations must not be released
+until confirmation. It never silently modifies stock, order or event state.
+The assigned partner can page pending work with
+`GET /partners/{seller_id}/events/page?limit=100&after=<event-id>` relative to the
+commerce prefix; the cursor is tenant-bound and still works after its anchor
+event is acknowledged. Poll a new round from the first page and use event IDs,
+entity revisions and outcome reconciliation; an acknowledgment alone is not
+external success. The older pending-list endpoint returns the first bounded
+page. A real partner must define retry/cancellation semantics, reconciliation
+queries and version-specific ONDC mapping before automatic delivery/release.

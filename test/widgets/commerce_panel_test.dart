@@ -114,6 +114,58 @@ void main() {
   );
 
   testWidgets(
+    'pending work is a seller-scoped read-only warning, not an expiry action',
+    (tester) async {
+      var checks = 0;
+      final api = CommerceApi(
+        'https://commerce.example.test',
+        sellerScope: 's1',
+        credentialProvider: () async =>
+            const CommerceCredential('s1', 'fixture'),
+        client: MockClient((request) async {
+          expect(request.method, 'GET');
+          if (request.url.path.endsWith('/operations')) {
+            checks++;
+            return http.Response(
+              jsonEncode({
+                'seller_id': 's1',
+                'as_of': '2026-12-31T00:00:00+00:00',
+                'requires_attention': true,
+                'reservation_mismatch_count': 1,
+                'aged_open_order_count': 2,
+                'cancel_requested_count': 1,
+                'pending_event_count': 3,
+                'aged_pending_event_count': 2,
+                'cancelled_order_pending_event_count': 0,
+                'aged_open_orders': [],
+                'reservation_mismatches': [],
+              }),
+              200,
+            );
+          }
+          return http.Response('[]', 200);
+        }),
+      );
+      addTearDown(api.close);
+      await tester.pumpWidget(surface(api, CommerceTab.orders));
+      await tester.pumpAndSettle();
+      expect(checks, 0);
+      await tester.tap(find.text('Check pending work'));
+      await tester.pumpAndSettle();
+      expect(checks, 1);
+      expect(find.text('Needs partner attention'), findsOneWidget);
+      expect(find.text('Long-pending orders: 2'), findsOneWidget);
+      expect(find.text('Stock discrepancies: 1'), findsOneWidget);
+      expect(
+        find.text(
+          'This is a local check. Do not release reserved stock without partner confirmation.',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
     'order action is seller intent and missing payout stays unknown',
     (tester) async {
       var accepted = false;

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import Field
 
 from app.commerce import (
@@ -264,6 +264,42 @@ def commerce_router(
             body.action,
             key,
             body.reason,
+        )
+
+    @router.get("/operations")
+    def operations(
+        owner: str = Depends(seller),
+        older_than_hours: Annotated[int, Query(ge=1, le=168)] = 24,
+    ):
+        """Seller-visible operational warnings, never automatic expiry."""
+        return _call(
+            store.reconciliation_report, owner, older_than_hours=older_than_hours
+        )
+
+    @router.get("/partners/{seller_id}/operations")
+    def partner_operations(
+        seller_id: ID,
+        provider: str = Depends(partner),
+        older_than_hours: Annotated[int, Query(ge=1, le=168)] = 24,
+    ):
+        """Assigned partner sees the same seller-scoped reconciliation snapshot."""
+        return _call(
+            store.reconciliation_report,
+            seller_id,
+            provider,
+            older_than_hours=older_than_hours,
+        )
+
+    @router.get("/partners/{seller_id}/events/page")
+    def event_page(
+        seller_id: ID,
+        provider: str = Depends(partner),
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+        after: Annotated[str | None, Query(max_length=128)] = None,
+    ):
+        """Read bounded pending events with an owner-bound cursor."""
+        return _call(
+            store.pending_event_page, seller_id, provider, limit=limit, after=after
         )
 
     @router.get("/partners/{seller_id}/events")

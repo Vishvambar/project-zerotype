@@ -14,7 +14,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Literal
@@ -1065,21 +1065,145 @@ class CommerceStore:
             apply,
         )
 
-    def pending_events(self, seller: str, partner: str) -> list[dict]:
-        """List only assigned partner's pending durable outbound work."""
+    def pending_event_page(
+        self, seller: str, partner: str, *, limit: int = 100, after: str | None = None
+    ) -> dict:
+        """Read a bounded, ordered page of durable pending work.
+
+        Cursor anchors are existing event IDs belonging to the same tenant and
+        partner, even after acknowledgment. A page is a snapshot, not a claim
+        that events were delivered. Poll from the beginning on the next round.
+        """
         self._partner(seller, partner)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise CommerceError("INVALID_EVENT_PAGE_SIZE", 422)
         db = self._connect()
         try:
+            db.execute("BEGIN")
+            cursor = 0
+            if after is not None:
+                anchor = db.execute(
+                    "SELECT rowid FROM commerce_outbox WHERE event_id=? AND seller_id=? AND partner_id=?",
+                    (after, seller, partner),
+                ).fetchone()
+                if not anchor:
+                    raise CommerceError("EVENT_CURSOR_NOT_FOUND", 404)
+                cursor = anchor["rowid"]
             rows = db.execute(
-                "SELECT * FROM commerce_outbox WHERE seller_id=? AND partner_id=? AND state='PENDING' ORDER BY rowid",
-                (seller, partner),
-            )
+                "SELECT * FROM commerce_outbox WHERE seller_id=? AND partner_id=? "
+                "AND state='PENDING' AND rowid>? ORDER BY rowid LIMIT ?",
+                (seller, partner, cursor, limit + 1),
+            ).fetchall()
             events = []
-            for row in rows:
+            for row in rows[:limit]:
                 event = dict(row)
                 event["payload"] = json.loads(event.pop("payload_json"))
                 events.append(event)
-            return events
+            return {
+                "items": events,
+                "next_cursor": events[-1]["event_id"] if len(rows) > limit else None,
+            }
+        finally:
+            db.close()
+
+    def pending_events(self, seller: str, partner: str) -> list[dict]:
+        """Compatibility view: bounded first pending page, not a full backlog."""
+        return self.pending_event_page(seller, partner)["items"]
+
+    def reconciliation_report(
+        self, seller: str, partner: str | None = None, *, older_than_hours: int = 24
+    ) -> dict:
+        """Read-only operational checks. Age flags never expire stock or orders.
+
+        A partner must explicitly confirm a cancellation/return; only then
+        can the transaction change reserved or on-hand stock. Aged outbox
+        work may require reconciliation rather than blind retransmission.
+        """
+        self._partner(seller, partner)
+        if type(older_than_hours) is not int or not 1 <= older_than_hours <= 168:
+            raise CommerceError("INVALID_RECONCILIATION_WINDOW", 422)
+        now = datetime.now(UTC)
+        cutoff = (now - timedelta(hours=older_than_hours)).isoformat()
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            mismatch_sql = """
+                WITH open_allocations AS (
+                    SELECT l.catalog_id, SUM(l.quantity) AS expected_reserved
+                    FROM commerce_order_lines l JOIN commerce_orders o
+                      ON l.seller_id=o.seller_id AND l.order_id=o.order_id
+                    WHERE l.seller_id=? AND o.state IN ('RESERVED','ACCEPTED','PACKED')
+                    GROUP BY l.catalog_id
+                )
+                SELECT p.catalog_id,p.on_hand,p.reserved,COALESCE(a.expected_reserved,0) AS expected_reserved
+                FROM commerce_products p LEFT JOIN open_allocations a ON p.catalog_id=a.catalog_id
+                WHERE p.seller_id=? AND p.reserved!=COALESCE(a.expected_reserved,0)
+            """
+            mismatches = db.execute(
+                mismatch_sql + " ORDER BY p.catalog_id LIMIT 51", (seller, seller)
+            ).fetchall()
+            mismatch_count = db.execute(
+                "SELECT COUNT(*) FROM (" + mismatch_sql + ")", (seller, seller)
+            ).fetchone()[0]
+            order_scope = "seller_id=? AND state IN ('RESERVED','ACCEPTED','PACKED')"
+            aged_orders = db.execute(
+                "SELECT order_id,state,created_at,cancel_requested,revision FROM commerce_orders WHERE "
+                + order_scope
+                + " AND created_at<? ORDER BY created_at,order_id LIMIT 50",
+                (seller, cutoff),
+            ).fetchall()
+            aged_count = db.execute(
+                "SELECT COUNT(*) FROM commerce_orders WHERE "
+                + order_scope
+                + " AND created_at<?",
+                (seller, cutoff),
+            ).fetchone()[0]
+            cancellation_count = db.execute(
+                "SELECT COUNT(*) FROM commerce_orders WHERE "
+                + order_scope
+                + " AND cancel_requested=1",
+                (seller,),
+            ).fetchone()[0]
+            counts = db.execute(
+                """
+                SELECT COUNT(*) AS pending_count,
+                    COALESCE(SUM(CASE WHEN created_at<? THEN 1 ELSE 0 END),0) AS aged_count
+                FROM commerce_outbox WHERE seller_id=? AND state='PENDING'
+            """,
+                (cutoff, seller),
+            ).fetchone()
+            # These events may conflict with an already-confirmed cancellation.
+            # Do not drop or silently mark acknowledged: a partner must reconcile.
+            old_order_event_count = db.execute(
+                """
+                SELECT COUNT(*) FROM commerce_outbox e JOIN commerce_orders o
+                  ON e.seller_id=o.seller_id AND e.entity_id=o.order_id
+                WHERE e.seller_id=? AND e.state='PENDING'
+                AND e.kind IN ('ORDER_ACCEPTED','ORDER_PACKED','ORDER_CANCEL_REQUEST')
+                AND o.state='CANCELLED'
+            """,
+                (seller,),
+            ).fetchone()[0]
+            return {
+                "seller_id": seller,
+                "as_of": now.isoformat(),
+                "older_than_hours": older_than_hours,
+                "reservation_mismatch_count": mismatch_count,
+                "reservation_mismatches": [dict(r) for r in mismatches[:50]],
+                "aged_open_order_count": aged_count,
+                "aged_open_orders": [dict(r) for r in aged_orders],
+                "cancel_requested_count": cancellation_count,
+                "pending_event_count": counts["pending_count"],
+                "aged_pending_event_count": counts["aged_count"],
+                "cancelled_order_pending_event_count": old_order_event_count,
+                "requires_attention": bool(
+                    mismatch_count
+                    or aged_count
+                    or cancellation_count
+                    or counts["aged_count"]
+                    or old_order_event_count
+                ),
+            }
         finally:
             db.close()
 

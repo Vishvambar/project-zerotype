@@ -152,4 +152,35 @@ void main() {
       await expectLater(api.products(), throwsA(isA<CommerceApiException>()));
     },
   );
+  test(
+    'reconciliation rejects foreign seller and inconsistent attention status',
+    () async {
+      final data = <String, dynamic>{
+        'seller_id': 's2',
+        'as_of': '2026-12-31T00:00:00+00:00',
+        'requires_attention': false,
+        'reservation_mismatch_count': 1,
+        'aged_open_order_count': 0,
+        'cancel_requested_count': 0,
+        'pending_event_count': 0,
+        'aged_pending_event_count': 0,
+        'cancelled_order_pending_event_count': 0,
+        'aged_open_orders': [],
+        'reservation_mismatches': [],
+      };
+      final api = CommerceApi(
+        'https://commerce.example.test',
+        sellerScope: 's1',
+        credentialProvider: () async =>
+            const CommerceCredential('s1', 'fixture'),
+        client: MockClient((_) async => http.Response(jsonEncode(data), 200)),
+      );
+      addTearDown(api.close);
+      await expectLater(api.operations(), throwsA(isA<CommerceApiException>()));
+      data['seller_id'] = 's1';
+      await expectLater(api.operations(), throwsA(isA<CommerceApiException>()));
+      data['requires_attention'] = true;
+      expect((await api.operations())['reservation_mismatch_count'], 1);
+    },
+  );
 }

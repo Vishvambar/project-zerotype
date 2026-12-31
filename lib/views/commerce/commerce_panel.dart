@@ -28,6 +28,7 @@ class CommercePanel extends StatefulWidget {
 
 class _CommercePanelState extends State<CommercePanel> {
   late Future<List<Map<String, dynamic>>> _rows;
+  Future<Map<String, dynamic>>? _operations;
   bool _busy = false;
   String? _message;
   Map<String, String> _names = {};
@@ -45,6 +46,7 @@ class _CommercePanelState extends State<CommercePanel> {
     super.didUpdateWidget(oldWidget);
     if (widget.tab != oldWidget.tab || widget.api != oldWidget.api) {
       _message = null;
+      _operations = null;
       _rows = _load();
     }
   }
@@ -73,7 +75,10 @@ class _CommercePanelState extends State<CommercePanel> {
     return tab == CommerceTab.catalogue ? api.products() : api.earnings();
   }
 
-  void _refresh() => setState(() => _rows = _load());
+  void _refresh() => setState(() {
+    _operations = null;
+    _rows = _load();
+  });
 
   Future<void> _mutate(Future<Object?> Function() operation) async {
     if (_busy) return;
@@ -81,6 +86,7 @@ class _CommercePanelState extends State<CommercePanel> {
     setState(() {
       _busy = true;
       _message = null;
+      _operations = null;
     });
     try {
       await operation();
@@ -573,6 +579,95 @@ class _CommercePanelState extends State<CommercePanel> {
     ]);
   }
 
+  /// Optional diagnostic, not a real-time partner delivery guarantee.
+  Widget _operationCheck() => _card([
+    OutlinedButton.icon(
+      onPressed: _busy
+          ? null
+          : () {
+              final future = widget.api.operations();
+              setState(() {
+                _operations = future;
+              });
+            },
+      icon: const Icon(Icons.fact_check_outlined),
+      label: Text(
+        t('Check pending work', 'बचे काम की जाँच', 'प्रलंबित काम तपासा'),
+      ),
+    ),
+    if (_operations != null)
+      FutureBuilder<Map<String, dynamic>>(
+        future: _operations,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const LinearProgressIndicator();
+          }
+          if (snapshot.hasError || !snapshot.hasData) {
+            return Text(
+              t(
+                'Could not check pending work. Try again.',
+                'बचे काम की जाँच नहीं हुई। फिर कोशिश करें।',
+                'प्रलंबित काम तपासता आले नाही. पुन्हा प्रयत्न करा.',
+              ),
+            );
+          }
+          final report = snapshot.data!;
+          final needs = report['requires_attention'] == true;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                needs
+                    ? t(
+                        'Needs partner attention',
+                        'साथी की जाँच ज़रूरी',
+                        'भागीदाराने तपासणे आवश्यक',
+                      )
+                    : t(
+                        'No local warning detected',
+                        'स्थानीय चेतावनी नहीं मिली',
+                        'स्थानिक इशारा आढळला नाही',
+                      ),
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              if ((report['aged_open_order_count'] as int) > 0)
+                Text(
+                  '${t('Long-pending orders', 'लंबित ऑर्डर', 'जुन्या प्रलंबित ऑर्डर')}: ${report['aged_open_order_count']}',
+                ),
+              if ((report['cancel_requested_count'] as int) > 0)
+                Text(
+                  '${t('Cancellation requests', 'रद्द करने के अनुरोध', 'रद्द करण्याच्या विनंत्या')}: ${report['cancel_requested_count']}',
+                ),
+              if ((report['reservation_mismatch_count'] as int) > 0)
+                Text(
+                  '${t('Stock discrepancies', 'स्टॉक में अंतर', 'साठ्यात फरक')}: ${report['reservation_mismatch_count']}',
+                ),
+              if ((report['pending_event_count'] as int) > 0)
+                Text(
+                  '${t('Partner updates awaiting confirmation', 'साथी के लंबित अपडेट', 'भागीदार पुष्टी बाकी')}: ${report['pending_event_count']}',
+                ),
+              if ((report['aged_pending_event_count'] as int) > 0 ||
+                  (report['cancelled_order_pending_event_count'] as int) > 0)
+                Text(
+                  t(
+                    'Ask the partner to reconcile delayed updates.',
+                    'साथी से पुराने अपडेट की जाँच करवाएँ।',
+                    'जुन्या अपडेटची भागीदाराकडून तपासणी करा.',
+                  ),
+                ),
+              Text(
+                t(
+                  'This is a local check. Do not release reserved stock without partner confirmation.',
+                  'यह स्थानीय जाँच है। साथी की पुष्टि के बिना आरक्षित स्टॉक न छोड़ें।',
+                  'ही स्थानिक तपासणी आहे. भागीदाराच्या पुष्टीशिवाय राखीव साठा सोडू नका.',
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+  ]);
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -605,6 +700,7 @@ class _CommercePanelState extends State<CommercePanel> {
           ),
         ],
       ),
+      if (widget.tab == CommerceTab.orders) _operationCheck(),
       if (_message != null) Text(_message!, style: const TextStyle(color: ink)),
       if (_busy) const LinearProgressIndicator(),
       FutureBuilder<List<Map<String, dynamic>>>(

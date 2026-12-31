@@ -157,6 +157,38 @@ class CommerceApi {
   Future<List<Map<String, dynamic>>> orders() => _list(['orders']);
   Future<List<Map<String, dynamic>>> earnings() => _list(['earnings']);
 
+  /// Read-only reconciliation warning; no release or cancellation is requested.
+  Future<Map<String, dynamic>> operations() async {
+    final result = await _request(['operations']);
+    const counts = {
+      'reservation_mismatch_count',
+      'aged_open_order_count',
+      'cancel_requested_count',
+      'pending_event_count',
+      'aged_pending_event_count',
+      'cancelled_order_pending_event_count',
+    };
+    if (result is! Map<String, dynamic> ||
+        result['seller_id'] != sellerScope ||
+        result['as_of'] is! String ||
+        DateTime.tryParse(result['as_of'] as String) == null ||
+        result['requires_attention'] is! bool ||
+        counts.any((key) => result[key] is! int || (result[key] as int) < 0) ||
+        result['aged_open_orders'] is! List ||
+        result['reservation_mismatches'] is! List) {
+      throw const CommerceApiException('INVALID_OPERATION_REPORT');
+    }
+    final needsAttention = counts
+        .where((key) => key != 'pending_event_count')
+        .any((key) => (result[key] as int) > 0);
+    if (needsAttention != result['requires_attention'] ||
+        (result['aged_pending_event_count'] as int) >
+            (result['pending_event_count'] as int)) {
+      throw const CommerceApiException('INVALID_OPERATION_REPORT');
+    }
+    return result;
+  }
+
   /// References the trusted server receipt; never sends a locally edited copy.
   Future<Map<String, dynamic>> importReceipt(String sessionId, int revision) =>
       _post(

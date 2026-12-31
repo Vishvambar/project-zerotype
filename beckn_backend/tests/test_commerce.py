@@ -200,6 +200,117 @@ class StoreTest(unittest.TestCase):
             self.key(),
         )
 
+    def test_partner_event_paging_retains_cursor_after_ack_and_is_tenant_scoped(self):
+        product = self.visible()
+        other = self.visible(seller="s2", partner="p2")
+        self.store.adjust_stock(
+            "s2", other["catalog_id"], other["revision"], 7, self.key()
+        )
+        for stock in (6, 7, 8, 9, 10):
+            product = self.store.adjust_stock(
+                "s1", "pot", product["revision"], stock, self.key()
+            )
+        first = self.store.pending_event_page("s1", "p1", limit=2)
+        self.assertEqual([x["payload"]["available"] for x in first["items"]], [6, 7])
+        anchor = first["next_cursor"]
+        self.store.acknowledge_event("s1", "p1", anchor, self.key())
+        second = self.store.pending_event_page("s1", "p1", limit=2, after=anchor)
+        self.assertEqual([x["payload"]["available"] for x in second["items"]], [8, 9])
+        third = self.store.pending_event_page(
+            "s1", "p1", limit=2, after=second["next_cursor"]
+        )
+        self.assertEqual([x["payload"]["available"] for x in third["items"]], [10])
+        self.assertIsNone(third["next_cursor"])
+        foreign = self.store.pending_event_page("s2", "p2")["items"][0]["event_id"]
+        self.raises(
+            "EVENT_CURSOR_NOT_FOUND",
+            self.store.pending_event_page,
+            "s1",
+            "p1",
+            after=foreign,
+        )
+        self.raises(
+            "INVALID_EVENT_PAGE_SIZE",
+            self.store.pending_event_page,
+            "s1",
+            "p1",
+            limit=101,
+        )
+
+    def test_reconciliation_flags_no_automatic_release_and_detects_reservation_mismatch(
+        self,
+    ):
+        self.visible(stock=5)
+        order = self.reserve("old", 2)
+        self.assertEqual(
+            self.store.reconciliation_report("s1")["reservation_mismatch_count"], 0
+        )
+        self.assertFalse(self.store.reconciliation_report("s1")["requires_attention"])
+        with sqlite3.connect(self.path) as db:
+            db.execute(
+                "UPDATE commerce_orders SET created_at=? WHERE seller_id=? AND order_id=?",
+                ("2025-01-01T00:00:00+00:00", "s1", "old"),
+            )
+            db.execute(
+                "UPDATE commerce_outbox SET created_at=? WHERE seller_id=? AND state='PENDING'",
+                ("2025-01-01T00:00:00+00:00", "s1"),
+            )
+        snapshot = self.product()
+        report = self.store.reconciliation_report("s1", "p1")
+        self.assertEqual(report["aged_open_order_count"], 1)
+        self.assertGreater(report["aged_pending_event_count"], 0)
+        self.assertTrue(report["requires_attention"])
+        self.assertEqual(self.product(), snapshot)
+        self.assertEqual(snapshot["reserved"], 2)
+        self.assertFalse(self.store.reconciliation_report("s2")["requires_attention"])
+        self.raises(
+            "NOT_FOUND_OR_NOT_AUTHORIZED", self.store.reconciliation_report, "s1", "p2"
+        )
+        order = self.seller_action(order, "accept")
+        order = self.seller_action(order, "request_cancel", "fixture reason")
+        self.assertEqual(
+            self.store.reconciliation_report("s1")["cancel_requested_count"], 1
+        )
+        order = self.partner_event(order, "cancel", reason="partner confirmed")
+        self.assertEqual(order["state"], "CANCELLED")
+        report = self.store.reconciliation_report("s1")
+        self.assertEqual(report["aged_open_order_count"], 0)
+        self.assertGreater(report["cancelled_order_pending_event_count"], 0)
+        self.assertEqual(self.product()["reserved"], 0)
+        with sqlite3.connect(self.path) as db:
+            db.execute(
+                "UPDATE commerce_products SET reserved=1 WHERE seller_id='s1' AND catalog_id='pot'"
+            )
+        report = self.store.reconciliation_report("s1")
+        self.assertEqual(report["reservation_mismatch_count"], 1)
+        self.assertEqual(report["reservation_mismatches"][0]["expected_reserved"], 0)
+        self.assertEqual(
+            self.product()["reserved"], 1
+        )  # Read-only; never repair silently.
+
+    def test_concurrent_reservation_report_sees_only_committed_invariants(self):
+        self.visible(stock=10)
+
+        def reserve_one(index):
+            return self.store.reserve_order(
+                "s1",
+                "p1",
+                f"parallel-{index}",
+                [line(quantity=1)],
+                f"parallel-key-{index}",
+            )
+
+        def check(_):
+            return self.store.reconciliation_report("s1")["reservation_mismatch_count"]
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            tasks = [pool.submit(reserve_one, i) for i in range(8)]
+            reports = [pool.submit(check, i) for i in range(16)]
+            for task in tasks:
+                self.assertEqual(task.result()["state"], "RESERVED")
+            self.assertEqual([task.result() for task in reports], [0] * 16)
+        self.assertEqual(self.product()["reserved"], 8)
+
     def test_visibility_requires_matching_partner_and_event(self):
         product = self.import_receipt("s1", receipt(), self.key())
         self.raises(

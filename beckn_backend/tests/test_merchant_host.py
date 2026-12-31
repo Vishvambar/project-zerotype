@@ -186,6 +186,39 @@ class MerchantHostTests(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 413)
 
+    def test_operations_and_paging_are_authorized(self):
+        report = self.read("/api/v2/commerce/operations")
+        self.assertEqual(report.status_code, 200)
+        self.assertEqual(report.json()["seller_id"], "s1")
+        self.assertFalse(report.json()["requires_attention"])
+        partner = self.token(
+            sub="partner-subject", client_id="partner-client", scope="partner:commerce"
+        )
+        self.assertEqual(
+            self.read(
+                "/api/v2/commerce/partners/s1/operations", token=partner
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.read(
+                "/api/v2/commerce/partners/s2/operations", token=partner
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.read(
+                "/api/v2/commerce/partners/s1/events/page?limit=2", token=partner
+            ).json(),
+            {"items": [], "next_cursor": None},
+        )
+        self.assertEqual(
+            self.read(
+                "/api/v2/commerce/partners/s1/events/page?limit=101", token=partner
+            ).status_code,
+            422,
+        )
+
     def test_legacy_routes_not_mounted(self):
         for path in (
             "/docs",
