@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createWorkflowFixture,ORIGIN,PUBLIC_KEY,S2} from './simulator-sql-fixture.mjs';
+import {SimulatorClient,makeRequest,newId} from '../simulator/client.mjs';
+
+/** Full synthetic buyer/partner client workflow, using actual migrated SQL and independent seller actor. */
+test('simulator transport executes publication, partial cancel, order, damaged return, statements, support, unlisting, scope and replay on one actual SQL database',async t=>{
+ const f=await createWorkflowFixture();t.after(()=>f.close());
+ const c=new SimulatorClient(ORIGIN,PUBLIC_KEY,f.transport);
+ await assert.rejects(c.login(f.email,'wrong-password'),/INVALID_LOGIN/);
+ assert.deepEqual((await c.login(f.email,f.password)).sellers,['sim-clay','sim-textile']);
+ const run=async(action,{target=null,caseId=null,body={},key=null,seller='sim-clay'}={})=>(await c.execute(makeRequest(seller,action,{target,caseId,body,key}))).data;
+ const write=(action,args)=>run(action,{key:newId('cmd'),...args});
+ const catalogue=await run('catalogue');const p=catalogue.records[0];
+ assert.equal(p.name,'TEST clay pot');assert.equal(p.description,'Synthetic catalogue starter only');assert.equal(p.category,'Pottery & Claycraft');assert.equal(p.unit_price_paise,15025);assert.equal(p.available,20);assert.equal(p.receipt_json,undefined);
+ await f.prepareFixtureListing();
+ const e=(await run('events')).items.find(e=>e.kind==='PUBLISH');
+ assert.equal((await write('visibility_result',{target:'sim-pot',body:{event_id:e.event_id,visible:true,outcome:'ACCEPTED',external_id:'sim-test-ext'}})).status,'SUBMISSION_ACCEPTED');
+ const order=newId('order'),body={order_id:order,lines:[{catalog_id:'sim-pot',quantity:3,unit_price_paise:15025}]};
+ await assert.rejects(write('reserve',{body}),/PRODUCT_NOT_VISIBLE/);
+ assert.equal((await write('visibility_result',{target:'sim-pot',body:{event_id:e.event_id,visible:true,outcome:'VISIBLE',external_id:'sim-test-ext'}})).status,'VISIBLE');
+ const key=newId('cmd'),first=await run('reserve',{key,body});
+ assert.deepEqual(await run('reserve',{key,body}),first);
+ await assert.rejects(run('reserve',{key,body:{...body,lines:[{...body.lines[0],quantity:2}]}}),/IDEMPOTENCY_CONFLICT/);
+ await assert.rejects(write('order_event',{target:order,body:{expected_revision:1,event:'deliver'}}),/INVALID_ORDER_TRANSITION/);
+ const cancel=newId('case');
+ await write('cancel_request',{target:order,caseId:cancel,body:{expected_order_revision:1,reason:'One unit cancelled',lines:[{catalog_id:'sim-pot',quantity:1}]}});
+ await write('cancel_resolve',{target:order,caseId:cancel,body:{expected_revision:1,confirmed:true,reason:'Confirmed test'}});
+ const act=(a,rev)=>f.seller('SELECT bzs_seller_order_action($1,$2,$3::jsonb) AS value',[order,'seller-'+a,JSON.stringify({expected_revision:rev,action:a})]);
+ await act('accept',3);await act('pack',4);
+ await write('order_event',{target:order,body:{expected_revision:5,event:'handoff'}});
+ await write('order_event',{target:order,body:{expected_revision:6,event:'deliver'}});
+ const ret=newId('case');
+ await write('return_request',{target:order,caseId:ret,body:{expected_order_revision:7,reason:'Damaged test item',lines:[{catalog_id:'sim-pot',quantity:1}]}});
+ await assert.rejects(write('return_event',{target:order,caseId:ret,body:{expected_revision:1,event:'complete'}}),/INVALID_ITEM_RETURN_TRANSITION/);
+ await write('return_event',{target:order,caseId:ret,body:{expected_revision:1,event:'received'}});
+ await f.seller('SELECT bzs_seller_case_command($1,$2,$3,$4,$5::jsonb) AS value',[order,ret,'seller-inspect','return_inspect',JSON.stringify({expected_revision:2,lines:[{catalog_id:'sim-pot',sellable_quantity:0}]})]);
+ const completeKey=newId('cmd'),completeBody={expected_revision:3,event:'complete'};
+ const completed=await run('return_event',{target:order,caseId:ret,key:completeKey,body:completeBody});
+ assert.deepEqual(await run('return_event',{target:order,caseId:ret,key:completeKey,body:completeBody}),completed);
+ const final=await run('order',{target:order});assert.equal(final.state,'DELIVERED');assert.equal(final.return_summary.restocked_units,0);
+ assert.equal(final.cancellation_summary.active_units,2);assert.equal(final.merchandise_total_paise,45075);
+ assert.equal((await run('catalogue')).records[0].available,18);
+ const lines=[{reference:'sim-merch',kind:'MERCHANDISE',amount_paise:45075},{reference:'sim-reversal',kind:'REVERSAL',amount_paise:-15025},{reference:'sim-refund',kind:'REFUND',amount_paise:-15025}];
+ for(const [revision,payout,expectedStatus] of [[0,14925,'PARTNER_REPORTED_MISMATCH'],[1,15025,'PARTNER_REPORTED_MATCH']]){
+  const statement=await write('statement',{target:order,body:{statement_ref:newId('statement'),expected_statement_revision:revision,lines,reported_payout_paise:payout,payout_ref:newId('payout')}});
+  assert.equal(statement.expected_net_paise,15025);assert.equal(statement.status,expectedStatus);
+ }
+ const ticket=await f.seller('SELECT bzs_support_open($1,$2::jsonb) AS value',['seller-open',JSON.stringify({category:'pickup',summary:'Synthetic test issue',order_id:order})]);
+ await write('support_action',{target:ticket.case_id,body:{expected_revision:1,action:'acknowledge'}});
+ await write('support_action',{target:ticket.case_id,body:{expected_revision:2,action:'propose_resolution',note:'Test resolution'}});
+ await assert.rejects(write('support_action',{target:ticket.case_id,body:{expected_revision:3,action:'accept_resolution'}}),/INVALID_SUPPORT_TRANSITION/);
+ const closed=await f.seller('SELECT bzs_support_action($1,$2,$3::jsonb) AS value',[ticket.case_id,'seller-close',JSON.stringify({expected_revision:3,action:'accept_resolution'})]);assert.equal(closed.state,'CLOSED');
+ assert.equal((await run('orders',{seller:'sim-textile'})).records.length,0);
+ await assert.rejects(f.seller('SELECT bzs_get_order($1) AS value',[order],S2),/ORDER_NOT_FOUND/);
+ const product=await f.seller("SELECT bzs_get_product('sim-pot') AS value");
+ const unlist=await f.seller("SELECT bzs_visibility_request('sim-pot','seller-unlist',$1::jsonb) AS value",[JSON.stringify({expected_revision:product.revision,visible:false})]);
+ await write('visibility_result',{target:'sim-pot',body:{event_id:unlist.event_id,visible:false,outcome:'UNLISTED'}});
+ assert.equal((await run('catalogue')).records.length,0);
+ assert.equal((await run('catalogue',{seller:'sim-textile'})).records[0].available,20);
+ await c.logout();await assert.rejects(run('catalogue'),/Sign in/);
+});

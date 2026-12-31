@@ -143,6 +143,10 @@ test("actual SQL + Edge + simulated providers: private archive through AI approv
  const reference={session_id:SID,session_revision:2};
  const imported=await (await success(handle,req("commerce/catalogue/import",reference,"tok1","import"))).json();
  assert.equal(imported.unit_price_paise,10050);assert.equal(imported.seller_id,"s1");
+ assert.equal(imported.name,"Clay pot");assert.equal(imported.description,"Handmade clay pot");
+ assert.equal(imported.category,"Pottery");assert.equal(imported.domain_code,"ONDC:RET16");
+ assert.deepEqual(imported.materials,["Clay"]);assert.equal(imported.on_hand,3);
+ assert.equal(imported.receipt_json,undefined);
  assert.equal((await handle(req("commerce/catalogue/import",reference,"tok2","wrong-seller"))).status,404);
  f.flags.badMarker=true;
  assert.equal((await handle(req("commerce/catalogue/new-pot/prepare-media",{expected_revision:1},"tok1","media"))).status,502);
@@ -163,6 +167,12 @@ test("actual SQL + Edge + simulated providers: private archive through AI approv
  assert.ok(f.calls.filter(c=>c.origin===AI).every(c=>!c.hasService));
  const saved=(await db.query("SELECT receipt_json::jsonb AS value FROM bzs_private.commerce_products")).rows[0].value;
  assert.equal(saved.private_story,undefined);
+ assert.equal(saved.description_en,"Handmade clay pot");
+ assert.equal(saved.product_name,"Clay pot");assert.equal(saved.final_price_inr,100.50);
+ const buyer=(await db.query("SELECT bzs_private.public_product('s1','new-pot') AS value")).rows[0].value;
+ assert.equal(buyer.description,"Handmade clay pot");assert.equal(buyer.name,"Clay pot");
+ assert.equal(buyer.source_session_id,undefined);assert.equal(buyer.receipt_hash,undefined);
+ assert.equal(buyer.private_story,undefined);
 });
 test("invalid consent, upload failure and rejected auth never send intake to AI",async t=>{
  const f=await fixture();t.after(()=>f.db.close());

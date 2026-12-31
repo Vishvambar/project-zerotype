@@ -58,3 +58,5 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Simulator browser interaction (all provider requests mocked)
         run: node simulator-browser.cjs
+      - name: Complete simulator browser workflow on isolated migrated SQL database
+        run: node simulator-browser-sql.mjs
