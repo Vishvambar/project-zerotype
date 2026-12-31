@@ -16,7 +16,9 @@ from PIL import Image, PngImagePlugin
 from app.commerce import (
     CommerceError,
     CommerceStore,
+    InspectionLine,
     OrderLine,
+    ReturnLine,
     StatementLine,
     price_to_paise,
 )
@@ -875,6 +877,354 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(stale["order_state_at_report"], "DELIVERED")
         self.assertEqual(stale["reported_payout_paise"], 29000)
 
+    def delivered_order(self, quantity=3):
+        """Simulate a real delivery before testing any buyer return."""
+        self.visible(stock=8)
+        order = self.reserve("returned-order", quantity)
+        order = self.seller_action(order, "accept")
+        order = self.seller_action(order, "pack")
+        order = self.partner_event(order, "handoff")
+        return self.partner_event(order, "deliver")
+
+    def test_partial_returns_require_physical_receipt_inspection_and_exact_once_stock(
+        self,
+    ):
+        order = self.delivered_order()
+        original = self.product()["on_hand"]
+        case = self.store.request_item_return(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r1",
+            order["revision"],
+            [ReturnLine(catalog_id="pot", quantity=2)],
+            "fixture",
+            self.key(),
+        )
+        order = self.store.list_orders("s1")[0]
+        self.assertEqual(order["return_summary"]["pending_units"], 2)
+        self.assertEqual(self.product()["on_hand"], original)
+        self.raises(
+            "RETURN_QUANTITY_EXCEEDED",
+            self.store.request_item_return,
+            "s1",
+            "p1",
+            order["order_id"],
+            "too-many",
+            order["revision"],
+            [ReturnLine(catalog_id="pot", quantity=2)],
+            "fixture",
+            self.key(),
+        )
+        self.raises(
+            "RETURN_NOT_RECEIVED",
+            self.store.inspect_item_return,
+            "s1",
+            order["order_id"],
+            "r1",
+            case["revision"],
+            [InspectionLine(catalog_id="pot", sellable_quantity=1)],
+            self.key(),
+        )
+        self.raises(
+            "RETURN_CASE_NOT_FOUND",
+            self.store.inspect_item_return,
+            "s2",
+            order["order_id"],
+            "r1",
+            case["revision"],
+            [InspectionLine(catalog_id="pot", sellable_quantity=1)],
+            self.key(),
+        )
+        self.raises(
+            "INVALID_ITEM_RETURN_TRANSITION",
+            self.store.partner_item_return_event,
+            "s1",
+            "p1",
+            order["order_id"],
+            "r1",
+            case["revision"],
+            "complete",
+            self.key(),
+        )
+        case = self.store.partner_item_return_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r1",
+            case["revision"],
+            "received",
+            self.key(),
+        )
+        self.raises(
+            "INSPECTION_QUANTITY_EXCEEDED",
+            self.store.inspect_item_return,
+            "s1",
+            order["order_id"],
+            "r1",
+            case["revision"],
+            [InspectionLine(catalog_id="pot", sellable_quantity=3)],
+            self.key(),
+        )
+        case = self.store.inspect_item_return(
+            "s1",
+            order["order_id"],
+            "r1",
+            case["revision"],
+            [InspectionLine(catalog_id="pot", sellable_quantity=1)],
+            self.key(),
+        )
+        self.assertEqual(self.product()["on_hand"], original)
+        complete_key = self.key()
+        completed = self.store.partner_item_return_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r1",
+            case["revision"],
+            "complete",
+            complete_key,
+        )
+        self.assertEqual(completed["state"], "COMPLETED")
+        self.assertEqual(self.product()["on_hand"], original + 1)
+        self.assertEqual(
+            self.store.partner_item_return_event(
+                "s1",
+                "p1",
+                order["order_id"],
+                "r1",
+                case["revision"],
+                "complete",
+                complete_key,
+            ),
+            completed,
+        )
+        self.assertEqual(self.product()["on_hand"], original + 1)
+        order = self.store.list_orders("s1")[0]
+        self.assertEqual(order["return_summary"]["returned_units"], 2)
+        self.assertEqual(order["return_summary"]["restocked_units"], 1)
+        self.raises(
+            "USE_ITEM_RETURN_WORKFLOW",
+            self.partner_event,
+            order,
+            "return_request",
+            reason="legacy",
+        )
+        case2 = self.store.request_item_return(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r2",
+            order["revision"],
+            [ReturnLine(catalog_id="pot", quantity=1)],
+            "fixture",
+            self.key(),
+        )
+        case2 = self.store.partner_item_return_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r2",
+            case2["revision"],
+            "received",
+            self.key(),
+        )
+        case2 = self.store.inspect_item_return(
+            "s1",
+            order["order_id"],
+            "r2",
+            case2["revision"],
+            [InspectionLine(catalog_id="pot", sellable_quantity=0)],
+            self.key(),
+        )
+        self.store.partner_item_return_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r2",
+            case2["revision"],
+            "complete",
+            self.key(),
+        )
+        summary = self.store.list_orders("s1")[0]["return_summary"]
+        self.assertEqual(
+            summary,
+            {
+                "case_count": 2,
+                "ordered_units": 3,
+                "returned_units": 3,
+                "restocked_units": 1,
+                "pending_units": 0,
+            },
+        )
+        self.assertEqual(self.product()["on_hand"], original + 1)
+        self.assertEqual(self.store.list_earnings("s1"), [])
+
+    def test_rejected_return_releases_claim_but_cannot_reject_received_without_resolution(
+        self,
+    ):
+        order = self.delivered_order(quantity=2)
+        case = self.store.request_item_return(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r1",
+            order["revision"],
+            [ReturnLine(catalog_id="pot", quantity=2)],
+            "fixture",
+            self.key(),
+        )
+        rejected = self.store.partner_item_return_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r1",
+            case["revision"],
+            "reject",
+            self.key(),
+            reason="fixture",
+        )
+        self.assertEqual(rejected["state"], "REJECTED")
+        order = self.store.list_orders("s1")[0]
+        case = self.store.request_item_return(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r2",
+            order["revision"],
+            [ReturnLine(catalog_id="pot", quantity=2)],
+            "fixture",
+            self.key(),
+        )
+        case = self.store.partner_item_return_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r2",
+            case["revision"],
+            "received",
+            self.key(),
+        )
+        self.raises(
+            "INVALID_ITEM_RETURN_TRANSITION",
+            self.store.partner_item_return_event,
+            "s1",
+            "p1",
+            order["order_id"],
+            "r2",
+            case["revision"],
+            "reject",
+            self.key(),
+            reason="fixture",
+        )
+
+    def test_multiline_return_inspection_and_stock_update_are_atomic(self):
+        self.visible(stock=5)
+        self.visible(catalog="lamp", stock=5)
+        order = self.store.reserve_order(
+            "s1", "p1", "multi-return", [line("pot", 2), line("lamp", 2)], self.key()
+        )
+        order = self.seller_action(order, "accept")
+        order = self.seller_action(order, "pack")
+        order = self.partner_event(order, "handoff")
+        order = self.partner_event(order, "deliver")
+        case = self.store.request_item_return(
+            "s1",
+            "p1",
+            order["order_id"],
+            "case",
+            order["revision"],
+            [
+                ReturnLine(catalog_id="lamp", quantity=1),
+                ReturnLine(catalog_id="pot", quantity=1),
+            ],
+            "fixture",
+            self.key(),
+        )
+        case = self.store.partner_item_return_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            "case",
+            case["revision"],
+            "received",
+            self.key(),
+        )
+        self.raises(
+            "INSPECTION_MISSING_LINES",
+            self.store.inspect_item_return,
+            "s1",
+            order["order_id"],
+            "case",
+            case["revision"],
+            [InspectionLine(catalog_id="pot", sellable_quantity=1)],
+            self.key(),
+        )
+        case = self.store.inspect_item_return(
+            "s1",
+            order["order_id"],
+            "case",
+            case["revision"],
+            [
+                InspectionLine(catalog_id="lamp", sellable_quantity=1),
+                InspectionLine(catalog_id="pot", sellable_quantity=1),
+            ],
+            self.key(),
+        )
+        pot = self.product()
+        self.store.adjust_stock("s1", "pot", pot["revision"], 1_000_000, self.key())
+        self.raises(
+            "STOCK_LIMIT_EXCEEDED",
+            self.store.partner_item_return_event,
+            "s1",
+            "p1",
+            order["order_id"],
+            "case",
+            case["revision"],
+            "complete",
+            self.key(),
+        )
+        self.assertEqual(self.product("lamp")["on_hand"], 3)
+        self.assertEqual(
+            self.store.list_return_cases("s1", order["order_id"])[0]["state"],
+            "INSPECTED",
+        )
+        self.store.adjust_stock("s1", "pot", self.product()["revision"], 3, self.key())
+        self.store.partner_item_return_event(
+            "s1",
+            "p1",
+            order["order_id"],
+            "case",
+            case["revision"],
+            "complete",
+            self.key(),
+        )
+        self.assertEqual(self.product("lamp")["on_hand"], 4)
+        self.assertEqual(self.product()["on_hand"], 4)
+
+    def test_version_one_migrates_without_losing_existing_order_or_stock(self):
+        order = self.delivered_order()
+        before = self.product()
+        with sqlite3.connect(self.path) as db:
+            db.execute("DROP TABLE commerce_return_lines")
+            db.execute("DROP TABLE commerce_return_cases")
+            db.execute("DROP TABLE commerce_metadata")
+            db.execute(
+                "CREATE TABLE commerce_metadata(schema_version INTEGER NOT NULL CHECK(schema_version=1))"
+            )
+            db.execute("INSERT INTO commerce_metadata VALUES (1)")
+        self.store = CommerceStore(self.path, {"s1": "p1", "s2": "p2"})
+        self.assertEqual(self.product(), before)
+        self.assertEqual(self.store.list_orders("s1"), [order])
+        self.assertEqual(self.store.list_return_cases("s1", order["order_id"]), [])
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(
+                db.execute("SELECT schema_version FROM commerce_metadata").fetchone()[
+                    0
+                ],
+                2,
+            )
+
     def test_unknown_schema_requires_explicit_migration(self):
         other = Path(self.directory.name) / "old.sqlite"
         with sqlite3.connect(other) as db:
@@ -1105,6 +1455,56 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.get("/earnings", "s1"), [statement])
         self.assertEqual(self.get("/earnings", "s2"), [])
         self.get("/orders/order/statements", "s2", 404)
+        self.send(
+            "/partners/s1/orders/order/event",
+            {
+                "expected_revision": o["revision"],
+                "event": "return_request",
+                "reason": "legacy",
+            },
+            "p1",
+            "legacy-return",
+            409,
+        )
+        case = self.send(
+            "/partners/s1/orders/order/returns",
+            {
+                "case_id": "return1",
+                "expected_order_revision": o["revision"],
+                "reason": "fixture",
+                "lines": [{"catalog_id": "pot", "quantity": 1}],
+            },
+            "p1",
+            "request-item-return",
+        )
+        self.get("/orders/order/returns", "s2", 404)
+        self.assertEqual(self.get("/partners/s1/orders/order/returns", "p1"), [case])
+        self.get("/partners/s1/orders/order/returns", "p2", 404)
+        case = self.send(
+            "/partners/s1/orders/order/returns/return1/event",
+            {"expected_revision": case["revision"], "event": "received"},
+            "p1",
+            "receive-return",
+        )
+        case = self.send(
+            "/orders/order/returns/return1/inspect",
+            {
+                "expected_revision": case["revision"],
+                "lines": [{"catalog_id": "pot", "sellable_quantity": 1}],
+            },
+            "s1",
+            "inspect-return",
+        )
+        self.assertEqual(self.get("/catalogue", "s1")[0]["available"], 3)
+        case = self.send(
+            "/partners/s1/orders/order/returns/return1/event",
+            {"expected_revision": case["revision"], "event": "complete"},
+            "p1",
+            "complete-return",
+        )
+        self.assertEqual(case["state"], "COMPLETED")
+        self.assertEqual(self.get("/catalogue", "s1")[0]["available"], 4)
+        self.assertTrue(self.get("/earnings", "s1")[0]["order_changed_since_report"])
 
     def test_strict_input_and_required_key(self):
         self.send(

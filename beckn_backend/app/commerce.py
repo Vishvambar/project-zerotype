@@ -142,8 +142,8 @@ def price_to_paise(value: float) -> int:
     return int(amount)
 
 
-SCHEMA_VERSION = 1
-SCHEMA = """
+SCHEMA_VERSION = 2
+BASE_SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS commerce_metadata(schema_version INTEGER NOT NULL CHECK(schema_version=1));
 CREATE TABLE IF NOT EXISTS commerce_enrollments(seller_id TEXT PRIMARY KEY, partner_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS commerce_products(
@@ -203,6 +203,44 @@ CREATE TABLE IF NOT EXISTS commerce_statements(
 """
 
 
+RETURN_SCHEMA = """
+CREATE TABLE IF NOT EXISTS commerce_return_cases(
+ seller_id TEXT NOT NULL, order_id TEXT NOT NULL, case_id TEXT NOT NULL, partner_id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('REQUESTED','RECEIVED','INSPECTED','COMPLETED','REJECTED')),
+ reason TEXT NOT NULL, resolution_reason TEXT, revision INTEGER NOT NULL DEFAULT 1,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ PRIMARY KEY(seller_id,order_id,case_id),
+ FOREIGN KEY(seller_id,order_id) REFERENCES commerce_orders(seller_id,order_id)
+);
+CREATE TABLE IF NOT EXISTS commerce_return_lines(
+ seller_id TEXT NOT NULL, order_id TEXT NOT NULL, case_id TEXT NOT NULL, catalog_id TEXT NOT NULL,
+ quantity INTEGER NOT NULL CHECK(quantity>0),
+ sellable_quantity INTEGER CHECK(sellable_quantity>=0 AND sellable_quantity<=quantity),
+ PRIMARY KEY(seller_id,order_id,case_id,catalog_id),
+ FOREIGN KEY(seller_id,order_id,case_id) REFERENCES commerce_return_cases(seller_id,order_id,case_id),
+ FOREIGN KEY(seller_id,order_id,catalog_id) REFERENCES commerce_order_lines(seller_id,order_id,catalog_id)
+);
+"""
+SCHEMA = (
+    BASE_SCHEMA_V1.replace("CHECK(schema_version=1)", "CHECK(schema_version=2)")
+    + RETURN_SCHEMA
+)
+
+
+class ReturnLine(StrictModel):
+    """Quantity from an immutable delivered order line, not a refund amount."""
+
+    catalog_id: ID
+    quantity: PositiveQty
+
+
+class InspectionLine(StrictModel):
+    """Seller inspected physically received units; stock has not yet changed."""
+
+    catalog_id: ID
+    sellable_quantity: Qty
+
+
 class CommerceStore:
     """SQLite single-service transactional implementation of the commerce contract.
 
@@ -235,7 +273,9 @@ class CommerceStore:
                         "SELECT schema_version FROM commerce_metadata"
                     )
                 ]
-                if versions != [SCHEMA_VERSION]:
+                if versions == [1]:
+                    self._migrate_v1(db)
+                elif versions != [SCHEMA_VERSION]:
                     raise CommerceError("COMMERCE_SCHEMA_MIGRATION_REQUIRED")
             db.execute("PRAGMA journal_mode=WAL")
             if not tables:
@@ -243,7 +283,7 @@ class CommerceStore:
                 db.executescript(
                     "BEGIN IMMEDIATE;"
                     + SCHEMA
-                    + "INSERT INTO commerce_metadata SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM commerce_metadata);COMMIT;"
+                    + "INSERT INTO commerce_metadata SELECT 2 WHERE NOT EXISTS(SELECT 1 FROM commerce_metadata);COMMIT;"
                 )
         finally:
             db.close()
@@ -259,6 +299,33 @@ class CommerceStore:
                     "INSERT OR IGNORE INTO commerce_enrollments VALUES(?,?)",
                     (seller, partner),
                 )
+
+    @staticmethod
+    def _migrate_v1(db: sqlite3.Connection):
+        """Atomically add line-return tables and reject old writers after migration."""
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            versions = [
+                r[0] for r in db.execute("SELECT schema_version FROM commerce_metadata")
+            ]
+            if versions == [1]:
+                for statement in RETURN_SCHEMA.split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                db.execute(
+                    "ALTER TABLE commerce_metadata RENAME TO commerce_metadata_v1"
+                )
+                db.execute(
+                    "CREATE TABLE commerce_metadata(schema_version INTEGER NOT NULL CHECK(schema_version=2))"
+                )
+                db.execute("INSERT INTO commerce_metadata VALUES(2)")
+                db.execute("DROP TABLE commerce_metadata_v1")
+            elif versions != [SCHEMA_VERSION]:
+                raise CommerceError("COMMERCE_SCHEMA_MIGRATION_REQUIRED")
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
     def _connect(self) -> sqlite3.Connection:
         """Open a bounded writer/reader connection with referential checks."""
@@ -364,6 +431,23 @@ class CommerceStore:
                 (seller, order_id),
             )
         ]
+        cases = db.execute(
+            """
+            SELECT COUNT(DISTINCT c.case_id) AS case_count,
+              COALESCE(SUM(CASE WHEN c.state='COMPLETED' THEN l.quantity ELSE 0 END),0) AS returned_units,
+              COALESCE(SUM(CASE WHEN c.state='COMPLETED' THEN l.sellable_quantity ELSE 0 END),0) AS restocked_units,
+              COALESCE(SUM(CASE WHEN c.state IN ('REQUESTED','RECEIVED','INSPECTED') THEN l.quantity ELSE 0 END),0) AS pending_units
+            FROM commerce_return_cases c JOIN commerce_return_lines l
+             ON c.seller_id=l.seller_id AND c.order_id=l.order_id AND c.case_id=l.case_id
+            WHERE c.seller_id=? AND c.order_id=?
+        """,
+            (seller, order_id),
+        ).fetchone()
+        if cases["case_count"]:
+            result["return_summary"] = dict(cases)
+            result["return_summary"]["ordered_units"] = sum(
+                line["quantity"] for line in result["lines"]
+            )
         return result
 
     def _enqueue(self, db, seller, kind, entity, payload) -> str:
@@ -1010,6 +1094,8 @@ class CommerceStore:
             order = self._order(db, seller, order_id)
             self._revision(order, expected)
             state, requested = order["state"], order["cancel_requested"]
+            if event.startswith("return_") and order.get("return_summary"):
+                raise CommerceError("USE_ITEM_RETURN_WORKFLOW")
             delta_on_hand = delta_reserved = 0
             if event == "handoff" and state == "PACKED" and not requested:
                 state, delta_on_hand, delta_reserved = "HANDED_OVER", -1, -1
@@ -1071,6 +1157,240 @@ class CommerceStore:
                 "expected": expected,
                 "reason": reason,
                 "sellable": sellable_return,
+            },
+            apply,
+        )
+
+    def _return_case(self, db, seller, order_id, case_id):
+        """Return one tenant-bound case with immutable requested quantities."""
+        row = db.execute(
+            "SELECT * FROM commerce_return_cases WHERE seller_id=? AND order_id=? AND case_id=?",
+            (seller, order_id, case_id),
+        ).fetchone()
+        if not row or row["partner_id"] != self._partner(seller):
+            raise CommerceError("RETURN_CASE_NOT_FOUND", 404)
+        result = dict(row)
+        result["lines"] = [
+            dict(x)
+            for x in db.execute(
+                "SELECT catalog_id,quantity,sellable_quantity FROM commerce_return_lines "
+                "WHERE seller_id=? AND order_id=? AND case_id=? ORDER BY catalog_id",
+                (seller, order_id, case_id),
+            )
+        ]
+        return result
+
+    def list_return_cases(self, seller, order_id, partner=None):
+        """Read the verified seller or assigned partner cases, preserving order."""
+        self._partner(seller, partner)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            self._order(db, seller, order_id)
+            ids = db.execute(
+                "SELECT case_id FROM commerce_return_cases WHERE seller_id=? AND order_id=? ORDER BY created_at,case_id",
+                (seller, order_id),
+            ).fetchall()
+            return [
+                self._return_case(db, seller, order_id, row["case_id"]) for row in ids
+            ]
+        finally:
+            db.close()
+
+    def request_item_return(
+        self,
+        seller,
+        partner,
+        order_id,
+        case_id,
+        expected_order_revision,
+        lines: list[ReturnLine],
+        reason,
+        key,
+    ):
+        """Record a partner-authorized quantity-level request; reserve returning allocation."""
+        self._partner(seller, partner)
+        if (
+            not reason
+            or not 1 <= len(lines) <= 100
+            or len({line.catalog_id for line in lines}) != len(lines)
+        ):
+            raise CommerceError("INVALID_RETURN_LINES", 422)
+        ordered = sorted(lines, key=lambda line: line.catalog_id)
+
+        def apply(db):
+            order = self._order(db, seller, order_id)
+            self._revision(order, expected_order_revision)
+            if order["state"] != "DELIVERED":
+                raise CommerceError("RETURN_REQUIRES_DELIVERED_ORDER")
+            if db.execute(
+                "SELECT 1 FROM commerce_return_cases WHERE seller_id=? AND order_id=? AND case_id=?",
+                (seller, order_id, case_id),
+            ).fetchone():
+                raise CommerceError("RETURN_CASE_EXISTS")
+            if order.get("return_summary", {}).get("case_count", 0) >= 100:
+                raise CommerceError("RETURN_CASE_LIMIT")
+            quantities = {
+                line["catalog_id"]: line["quantity"] for line in order["lines"]
+            }
+            for line in ordered:
+                claimed = db.execute(
+                    """
+                    SELECT COALESCE(SUM(l.quantity),0) FROM commerce_return_lines l JOIN commerce_return_cases c
+                      ON l.seller_id=c.seller_id AND l.order_id=c.order_id AND l.case_id=c.case_id
+                    WHERE l.seller_id=? AND l.order_id=? AND l.catalog_id=? AND c.state!='REJECTED'
+                """,
+                    (seller, order_id, line.catalog_id),
+                ).fetchone()[0]
+                if (
+                    line.catalog_id not in quantities
+                    or claimed + line.quantity > quantities[line.catalog_id]
+                ):
+                    raise CommerceError("RETURN_QUANTITY_EXCEEDED")
+            now = _now()
+            db.execute(
+                "INSERT INTO commerce_return_cases(seller_id,order_id,case_id,partner_id,state,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                (seller, order_id, case_id, partner, "REQUESTED", reason, now, now),
+            )
+            for line in ordered:
+                db.execute(
+                    "INSERT INTO commerce_return_lines(seller_id,order_id,case_id,catalog_id,quantity) VALUES(?,?,?,?,?)",
+                    (seller, order_id, case_id, line.catalog_id, line.quantity),
+                )
+            db.execute(
+                "UPDATE commerce_orders SET revision=revision+1 WHERE seller_id=? AND order_id=?",
+                (seller, order_id),
+            )
+            return self._return_case(db, seller, order_id, case_id)
+
+        return self._command(
+            seller,
+            f"partner:{partner}",
+            key,
+            {
+                "op": "item_return_request",
+                "order": order_id,
+                "case": case_id,
+                "expected": expected_order_revision,
+                "lines": [line.model_dump() for line in ordered],
+                "reason": reason,
+            },
+            apply,
+        )
+
+    def inspect_item_return(
+        self, seller, order_id, case_id, expected, lines: list[InspectionLine], key
+    ):
+        """Seller records actual sellable amounts after partner confirms receipt."""
+        self._partner(seller)
+        if not 1 <= len(lines) <= 100 or len(
+            {line.catalog_id for line in lines}
+        ) != len(lines):
+            raise CommerceError("INVALID_INSPECTION_LINES", 422)
+        ordered = sorted(lines, key=lambda line: line.catalog_id)
+
+        def apply(db):
+            case = self._return_case(db, seller, order_id, case_id)
+            self._revision(case, expected)
+            if case["state"] != "RECEIVED":
+                raise CommerceError("RETURN_NOT_RECEIVED")
+            requested = {line["catalog_id"]: line["quantity"] for line in case["lines"]}
+            if set(requested) != {line.catalog_id for line in ordered}:
+                raise CommerceError("INSPECTION_MISSING_LINES", 422)
+            for line in ordered:
+                if line.sellable_quantity > requested[line.catalog_id]:
+                    raise CommerceError("INSPECTION_QUANTITY_EXCEEDED", 422)
+                db.execute(
+                    "UPDATE commerce_return_lines SET sellable_quantity=? WHERE seller_id=? AND order_id=? AND case_id=? AND catalog_id=?",
+                    (
+                        line.sellable_quantity,
+                        seller,
+                        order_id,
+                        case_id,
+                        line.catalog_id,
+                    ),
+                )
+            db.execute(
+                "UPDATE commerce_return_cases SET state='INSPECTED',revision=revision+1,updated_at=? WHERE seller_id=? AND order_id=? AND case_id=?",
+                (_now(), seller, order_id, case_id),
+            )
+            db.execute(
+                "UPDATE commerce_orders SET revision=revision+1 WHERE seller_id=? AND order_id=?",
+                (seller, order_id),
+            )
+            updated = self._return_case(db, seller, order_id, case_id)
+            self._enqueue(db, seller, "RETURN_INSPECTED", order_id, updated)
+            return updated
+
+        return self._command(
+            seller,
+            f"seller:{seller}",
+            key,
+            {
+                "op": "item_return_inspect",
+                "order": order_id,
+                "case": case_id,
+                "expected": expected,
+                "lines": [line.model_dump() for line in ordered],
+            },
+            apply,
+        )
+
+    def partner_item_return_event(
+        self, seller, partner, order_id, case_id, expected, event, key, reason=None
+    ):
+        """Confirm physical receipt, pre-receipt rejection or inspected completion.
+
+        Only confirmed completion adds the inspected sellable quantity once.
+        Damaged units never increase stock. No refund or payout is inferred.
+        """
+        self._partner(seller, partner)
+
+        def apply(db):
+            case = self._return_case(db, seller, order_id, case_id)
+            self._revision(case, expected)
+            state = case["state"]
+            if event == "received" and state == "REQUESTED":
+                state = "RECEIVED"
+            elif event == "reject" and state == "REQUESTED" and reason:
+                state = "REJECTED"
+            elif event == "complete" and state == "INSPECTED":
+                state = "COMPLETED"
+                for line in case["lines"]:
+                    quantity = line["sellable_quantity"]
+                    if quantity is None:
+                        raise CommerceError("INSPECTION_MISSING_LINES")
+                    if quantity:
+                        product = self._product(db, seller, line["catalog_id"])
+                        if product["on_hand"] + quantity > 1_000_000:
+                            raise CommerceError("STOCK_LIMIT_EXCEEDED")
+                        db.execute(
+                            "UPDATE commerce_products SET on_hand=on_hand+?,revision=revision+1 WHERE seller_id=? AND catalog_id=?",
+                            (quantity, seller, line["catalog_id"]),
+                        )
+                        self._stock_changed(db, seller, line["catalog_id"])
+            else:
+                raise CommerceError("INVALID_ITEM_RETURN_TRANSITION")
+            db.execute(
+                "UPDATE commerce_return_cases SET state=?,resolution_reason=?,revision=revision+1,updated_at=? WHERE seller_id=? AND order_id=? AND case_id=?",
+                (state, reason, _now(), seller, order_id, case_id),
+            )
+            db.execute(
+                "UPDATE commerce_orders SET revision=revision+1 WHERE seller_id=? AND order_id=?",
+                (seller, order_id),
+            )
+            return self._return_case(db, seller, order_id, case_id)
+
+        return self._command(
+            seller,
+            f"partner:{partner}",
+            key,
+            {
+                "op": "item_return_" + event,
+                "order": order_id,
+                "case": case_id,
+                "expected": expected,
+                "reason": reason,
             },
             apply,
         )

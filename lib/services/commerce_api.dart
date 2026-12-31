@@ -279,6 +279,47 @@ class CommerceApi {
     {'expected_revision': revision, 'action': action, 'reason': ?reason},
   );
 
+  /// Read only the authenticated seller's item-level return cases.
+  Future<List<Map<String, dynamic>>> returnCases(String orderId) async {
+    final rows = await _list(['orders', orderId, 'returns']);
+    if (rows.any(
+      (row) =>
+          row['order_id'] != orderId ||
+          row['case_id'] is! String ||
+          row['revision'] is! int ||
+          row['lines'] is! List ||
+          !const {
+            'REQUESTED',
+            'RECEIVED',
+            'INSPECTED',
+            'COMPLETED',
+            'REJECTED',
+          }.contains(row['state']),
+    )) {
+      throw const CommerceApiException('INVALID_RETURN_CASE');
+    }
+    return rows;
+  }
+
+  /// Seller records inspected quantities, never a refund or stock release.
+  Future<Map<String, dynamic>> inspectReturn(
+    String orderId,
+    String caseId,
+    int revision,
+    List<Map<String, dynamic>> lines,
+  ) async {
+    final result = await _post(
+      ['orders', orderId, 'returns', caseId, 'inspect'],
+      {'expected_revision': revision, 'lines': lines},
+    );
+    if (result['order_id'] != orderId ||
+        result['case_id'] != caseId ||
+        result['state'] != 'INSPECTED') {
+      throw const CommerceApiException('INVALID_RETURN_CASE');
+    }
+    return result;
+  }
+
   /// Owner closes the transport when the seller session ends.
   void close() => _client.close();
 }

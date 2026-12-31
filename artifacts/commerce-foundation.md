@@ -215,3 +215,30 @@ matches and media is not already staged. A failed/lost completion response is
 recoverable: the imported record remains, and retry checks current state
 before sending another stage command. Marketplace publication is still a
 separate explicit seller confirmation and partner-authoritative outcome.
+
+## Item-level returns (schema v2)
+The merchant API supports partial and full returns through a separate item
+case ledger, never by overwriting ordered quantities. An assigned partner
+requests the exact delivered line counts; pending and completed cases together
+cannot exceed purchased units. The partner confirms physical receipt, the
+seller records sellable quantities for every case line, and only a confirmed
+completion restores those inspected quantities exactly once. A rejection
+before receipt releases the return allocation; a disputed received item
+remains an unresolved case, not silently released or resold. Damaged units
+do not return to stock. Original order amounts remain intact. Partner
+statements become stale when the order revision changes, rather than the
+system inventing a buyer refund or settlement.
+
+Seller routes: GET /orders/{id}/returns and POST /orders/{id}/returns/{case}/inspect.
+Partner routes: GET/POST /partners/{seller}/orders/{id}/returns and
+POST /partners/{seller}/orders/{id}/returns/{case}/event. The isolated HTTP
+route rejects legacy aggregate return events; older internal tests remain
+for backward behavior and must not be used as a production wire mapping.
+
+Version 1 commerce DBs migrate atomically to version 2 with new case/line
+tables; tests preserve existing product, order and stock data, reject unknown
+schema versions, and roll back a multi-line completion if any stock update
+fails. Before any real deployment: stop older writers, back up and validate a
+copy first, resolve any open legacy full-order returns with the actual partner,
+verify exact category eligibility, returns windows, reverse logistics and
+contracted refund/statement responsibilities. This is not ONDC certification.

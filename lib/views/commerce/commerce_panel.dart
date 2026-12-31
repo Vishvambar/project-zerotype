@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../services/commerce_api.dart';
+import 'return_cases_screen.dart';
 import '../quick_listing/listing_draft.dart';
 import '../quick_listing/quick_listing_copy.dart';
 import '../quick_listing/quick_listing_screen.dart' show ink, teal;
@@ -485,6 +486,37 @@ class _CommercePanelState extends State<CommercePanel> {
       Text(
         '${t('Merchandise total (not payout)', 'उत्पाद कुल (भुगतान नहीं)', 'उत्पादन एकूण (पेमेंट नाही)')}: ${_money(row['merchandise_total_paise'])}',
       ),
+      if (row['return_summary'] is Map) ...[
+        Text(
+          '${t('Returned items', 'वापस आए उत्पाद', 'परत आलेली उत्पादने')}: '
+          '${(row['return_summary'] as Map)['returned_units']} / ${(row['return_summary'] as Map)['ordered_units']}',
+        ),
+        if (valid)
+          OutlinedButton(
+            onPressed: _busy
+                ? null
+                : () async {
+                    await Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ReturnCasesScreen(
+                          api: widget.api,
+                          copy: widget.copy,
+                          orderId: id,
+                          productNames: _names,
+                        ),
+                      ),
+                    );
+                    if (mounted) _refresh();
+                  },
+            child: Text(
+              t(
+                'View return items',
+                'वापसी के उत्पाद देखें',
+                'परत आलेली उत्पादने पहा',
+              ),
+            ),
+          ),
+      ],
       if (valid && !cancelling && state == 'RESERVED')
         FilledButton(
           onPressed: _busy

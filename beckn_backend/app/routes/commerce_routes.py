@@ -18,9 +18,11 @@ from app.commerce import (
     ID,
     CommerceError,
     CommerceStore,
+    InspectionLine,
     OrderLine,
     Qty,
     Reason,
+    ReturnLine,
     Revision,
     SignedPaise,
     StatementLine,
@@ -94,6 +96,30 @@ class PartnerEvent(StrictModel):
     ]
     reason: Reason | None = None
     sellable_return: bool | None = None
+
+
+class ItemReturnRequest(StrictModel):
+    """Partner-authorized partial return against exact delivered order revision."""
+
+    case_id: ID
+    expected_order_revision: Revision
+    reason: Reason
+    lines: Annotated[list[ReturnLine], Field(min_length=1, max_length=100)]
+
+
+class ItemReturnInspection(StrictModel):
+    """Seller records each returned line's physically sellable quantity."""
+
+    expected_revision: Revision
+    lines: Annotated[list[InspectionLine], Field(min_length=1, max_length=100)]
+
+
+class ItemReturnEvent(StrictModel):
+    """Partner confirms receipt, rejection before receipt, or inspected completion."""
+
+    expected_revision: Revision
+    event: Literal["received", "reject", "complete"]
+    reason: Reason | None = None
 
 
 class StatementReport(StrictModel):
@@ -271,6 +297,80 @@ def commerce_router(
             body.reason,
         )
 
+    @router.get("/orders/{order_id}/returns")
+    def return_cases(order_id: ID, owner: str = Depends(seller)):
+        """Seller can read item-level return cases for their own order."""
+        return _call(store.list_return_cases, owner, order_id)
+
+    @router.post("/orders/{order_id}/returns/{case_id}/inspect")
+    def inspect_return(
+        order_id: ID,
+        case_id: ID,
+        body: ItemReturnInspection,
+        key: CommandKey,
+        owner: str = Depends(seller),
+    ):
+        """Inspection records quality only; partner completion updates stock."""
+        return _call(
+            store.inspect_item_return,
+            owner,
+            order_id,
+            case_id,
+            body.expected_revision,
+            body.lines,
+            key,
+        )
+
+    @router.get("/partners/{seller_id}/orders/{order_id}/returns")
+    def partner_return_cases(
+        seller_id: ID, order_id: ID, provider: str = Depends(partner)
+    ):
+        """Recover current item-return state after lost messages, assignment checked."""
+        return _call(store.list_return_cases, seller_id, order_id, provider)
+
+    @router.post("/partners/{seller_id}/orders/{order_id}/returns")
+    def request_return(
+        seller_id: ID,
+        order_id: ID,
+        body: ItemReturnRequest,
+        key: CommandKey,
+        provider: str = Depends(partner),
+    ):
+        """Partner-authorized item quantity return; cannot exceed delivered units."""
+        return _call(
+            store.request_item_return,
+            seller_id,
+            provider,
+            order_id,
+            body.case_id,
+            body.expected_order_revision,
+            body.lines,
+            body.reason,
+            key,
+        )
+
+    @router.post("/partners/{seller_id}/orders/{order_id}/returns/{case_id}/event")
+    def item_return_event(
+        seller_id: ID,
+        order_id: ID,
+        case_id: ID,
+        body: ItemReturnEvent,
+        key: CommandKey,
+        provider: str = Depends(partner),
+    ):
+        """Resolve case from authoritative partner event, with explicit disposition."""
+        return _call(
+            store.partner_item_return_event,
+            seller_id,
+            provider,
+            order_id,
+            case_id,
+            body.expected_revision,
+            body.event,
+            key,
+            body.reason,
+        )
+
     @router.get("/operations")
     def operations(
         owner: str = Depends(seller),
@@ -361,6 +461,10 @@ def commerce_router(
         provider: str = Depends(partner),
     ):
         """Apply confirmed partner fulfillment, cancellation or return event."""
+        # The isolated merchant API uses item cases even for a full return:
+        # an aggregate boolean must not bypass seller inspection.
+        if body.event.startswith("return_"):
+            raise HTTPException(409, detail="USE_ITEM_RETURN_WORKFLOW")
         return _call(
             store.partner_order_event,
             seller_id,
