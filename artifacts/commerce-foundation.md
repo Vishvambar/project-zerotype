@@ -116,3 +116,40 @@ Related official contract sources: https://github.com/ONDC-Official/ONDC-RET-Spe
 and https://ondc.org/pages/resources-guidance.html . The partner's current
 applicable domain/contract version and responsibilities must be verified
 before translating these internal states into network callbacks.
+
+## Connected seller workspace (next verified milestone)
+
+`lib/services/commerce_api.dart` implements the typed route client with bounded
+responses, no redirects, HTTPS outside development loopback, verified seller
+scope on both refreshed credential and returned record, exact integer-paise
+display and stable idempotency keys based on the exact action and revision.
+A local profile must match the injected authenticated commerce identity. Only
+that seller's approved AI receipt reference can be imported; no phone-supplied
+receipt or owner fields are sent.
+
+`lib/views/commerce/commerce_panel.dart` exposes catalogue preparation, explicit
+publication/removal requests, inventory count, seller order actions and
+partner-reported earnings. It distinguishes accepted vs visible, cancellation
+request vs partner confirmation, and reported payout vs independent bank proof.
+`BazaarSetuApp(commerce: ...)` and QuickListingHome accept a separately
+authenticated CommerceApi instance. The normal app remains disconnected until
+the identity and approved receipt/media bridge is actually configured; a private
+AI key is not a commerce login. No credentials or actual partner endpoint are
+embedded. Use the authenticated host to manage sign-in/session lifetime.
+
+Verification: 11 new focused Flutter tests passed (6 client, 5 widget);
+128/128 full Flutter tests passed with analyzer clean on Flutter 3.50.4.
+Tests include token scope mismatch/no request, mixed response owner rejection,
+stable idempotency, explicit publish confirmation, approved receipt owner,
+local-profile switch isolation, order actions and unknown payout. Initial widget
+stream timing regression was reproduced and fixed using a bounded stream fold.
+SDK CI mode is explicit to avoid the SDK's automatic cloud bot-detection
+network probe. Tests use injected fixtures, not a live seller or GPU.
+
+Next blocker verified in Vishvambar/bazarsetu-ai at d14cd345:
+`api/listing_sessions.py:_authenticated` deliberately resolves all sessions to
+default_artisan via the shared pilot API key; it does not authorize individual
+sellers. The private AI branch is authorized for a distinct server-to-server
+delegation, exact receipt/derived-image retrieval and owner-bound access
+sprint. Preserve explicit single-seller mode; do not pass a spoofable seller ID
+from the phone, reuse pilot keys for seller auth, or expose private media.

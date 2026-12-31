@@ -1,0 +1,203 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
+
+/// A safe, user-facing service error. Never expose arbitrary server text.
+class CommerceApiException implements Exception {
+  const CommerceApiException(this.code);
+  final String code;
+}
+
+/// Auth provider must bind a refreshed token to its verified seller identity.
+class CommerceCredential {
+  const CommerceCredential(this.sellerScope, this.bearerToken);
+  final String sellerScope;
+  final String bearerToken;
+}
+
+/// This session belongs to an authenticated seller, not the private AI intake
+/// key. The eventual authentication provider supplies a fresh bearer token.
+class CommerceApi {
+  CommerceApi(
+    String endpoint, {
+    required this.sellerScope,
+    required this.credentialProvider,
+    http.Client? client,
+  }) : base = Uri.parse(endpoint.trim()),
+       _client = client ?? http.Client() {
+    final local = const {
+      'localhost',
+      '127.0.0.1',
+      '10.0.2.2',
+    }.contains(base.host);
+    if (sellerScope.trim().isEmpty ||
+        base.host.isEmpty ||
+        base.userInfo.isNotEmpty ||
+        base.hasQuery ||
+        base.hasFragment ||
+        (base.scheme != 'https' && !(local && base.scheme == 'http'))) {
+      throw const FormatException(
+        'A trusted HTTPS commerce endpoint is required.',
+      );
+    }
+  }
+
+  final Uri base;
+
+  /// Authenticated seller identifier for client-side scope checks only.
+  final String sellerScope;
+  final Future<CommerceCredential?> Function() credentialProvider;
+  final http.Client _client;
+  static const _namespace = '6ba7b811-9dad-11d1-80b4-00c04fd430c8';
+  static const _maxResponseBytes = 2 * 1024 * 1024;
+
+  /// Integer paise are never converted via rounded floating-point rupees.
+  static String rupees(int amount) {
+    final magnitude = amount.abs();
+    return '${amount < 0 ? '-' : ''}₹${magnitude ~/ 100}.${(magnitude % 100).toString().padLeft(2, '0')}';
+  }
+
+  /// Stable command ID survives retries without storing credentials or payloads.
+  static String commandKey(List<String> path, Map<String, dynamic> body) =>
+      const Uuid().v5(_namespace, jsonEncode([path, body]));
+
+  Uri _uri(List<String> path) => base.replace(
+    pathSegments: [
+      ...base.pathSegments.where((s) => s.isNotEmpty),
+      'api',
+      'v2',
+      'commerce',
+      ...path,
+    ],
+  );
+
+  Future<Object?> _request(
+    List<String> path, {
+    Map<String, dynamic>? body,
+  }) async {
+    final credential = await credentialProvider();
+    final token = credential?.bearerToken;
+    if (credential?.sellerScope != sellerScope ||
+        token == null ||
+        token.trim().isEmpty ||
+        RegExp(r'\s').hasMatch(token)) {
+      throw const CommerceApiException('SELLER_AUTH_REQUIRED');
+    }
+    final request = http.Request(body == null ? 'GET' : 'POST', _uri(path))
+      ..followRedirects = false
+      ..headers['Authorization'] = 'Bearer $token'
+      ..headers['Accept'] = 'application/json';
+    if (body != null) {
+      request.headers['Content-Type'] = 'application/json';
+      request.headers['Idempotency-Key'] = commandKey(path, body);
+      request.body = jsonEncode(body);
+    }
+    try {
+      final response = await _client
+          .send(request)
+          .timeout(const Duration(seconds: 20));
+      final bytes = await response.stream
+          .fold<List<int>>(<int>[], (buffer, chunk) {
+            if (buffer.length + chunk.length > _maxResponseBytes) {
+              throw const CommerceApiException('RESPONSE_TOO_LARGE');
+            }
+            return buffer..addAll(chunk);
+          })
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        throw CommerceApiException(switch (response.statusCode) {
+          401 => 'SELLER_AUTH_REQUIRED',
+          404 => 'NOT_FOUND_OR_NOT_AUTHORIZED',
+          409 => 'REFRESH_REQUIRED',
+          422 => 'CHECK_INPUT',
+          _ => 'SERVICE_UNAVAILABLE',
+        });
+      }
+      return jsonDecode(utf8.decode(bytes));
+    } on CommerceApiException {
+      rethrow;
+    } on TimeoutException {
+      throw const CommerceApiException('SERVICE_TIMEOUT');
+    } catch (_) {
+      throw const CommerceApiException('SERVICE_UNAVAILABLE');
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _list(List<String> path) async {
+    final result = await _request(path);
+    if (result is! List ||
+        result.any(
+          (row) =>
+              row is! Map<String, dynamic> || row["seller_id"] != sellerScope,
+        )) {
+      throw const CommerceApiException('INVALID_RESPONSE');
+    }
+    return result.cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> _post(
+    List<String> path,
+    Map<String, dynamic> body,
+  ) async {
+    final result = await _request(path, body: body);
+    if (result is! Map<String, dynamic>) {
+      throw const CommerceApiException('INVALID_RESPONSE');
+    }
+    final record = result['product'] is Map ? result['product'] as Map : result;
+    if (record['seller_id'] != sellerScope) {
+      throw const CommerceApiException('INVALID_RESPONSE');
+    }
+    return result;
+  }
+
+  /// Reads are seller-scoped by server authentication, not a client-supplied ID.
+  Future<List<Map<String, dynamic>>> products() => _list(['catalogue']);
+  Future<List<Map<String, dynamic>>> orders() => _list(['orders']);
+  Future<List<Map<String, dynamic>>> earnings() => _list(['earnings']);
+
+  /// References the trusted server receipt; never sends a locally edited copy.
+  Future<Map<String, dynamic>> importReceipt(String sessionId, int revision) =>
+      _post(
+        ['catalogue', 'import'],
+        {'session_id': sessionId, 'session_revision': revision},
+      );
+
+  /// Ask the host to resolve and stage the exact approved prepared image.
+  Future<Map<String, dynamic>> prepareMedia(String id, int revision) => _post(
+    ['catalogue', id, 'prepare-media'],
+    {'expected_revision': revision},
+  );
+
+  /// Seller explicitly requests a publication or withdrawal, not success.
+  Future<Map<String, dynamic>> visibility(
+    String id,
+    int revision,
+    bool visible,
+  ) => _post(
+    ['catalogue', id, 'visibility'],
+    {'expected_revision': revision, 'visible': visible},
+  );
+
+  /// Revision-checked physical stock count.
+  Future<Map<String, dynamic>> stock(String id, int revision, int onHand) =>
+      _post(
+        ['catalogue', id, 'stock'],
+        {'expected_revision': revision, 'on_hand': onHand},
+      );
+
+  /// Seller-side order action. Cancellation remains pending until partner response.
+  Future<Map<String, dynamic>> orderAction(
+    String id,
+    int revision,
+    String action, {
+    String? reason,
+  }) => _post(
+    ['orders', id, 'action'],
+    {'expected_revision': revision, 'action': action, 'reason': ?reason},
+  );
+
+  /// Owner closes the transport when the seller session ends.
+  void close() => _client.close();
+}

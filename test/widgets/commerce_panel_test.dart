@@ -1,0 +1,325 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:project_zerotype/controllers/language_controller.dart';
+import 'package:project_zerotype/controllers/seller_profile_controller.dart';
+import 'package:project_zerotype/models/seller_profile.dart';
+import 'package:project_zerotype/services/storage_service.dart';
+import 'package:project_zerotype/views/quick_listing/quick_listing_home.dart';
+import 'package:project_zerotype/views/quick_listing/listing_draft.dart';
+import 'package:project_zerotype/services/commerce_api.dart';
+import 'package:project_zerotype/views/commerce/commerce_panel.dart';
+import 'package:project_zerotype/views/quick_listing/quick_listing_copy.dart';
+
+Widget surface(CommerceApi api, CommerceTab tab) => MaterialApp(
+  home: Scaffold(
+    body: SingleChildScrollView(
+      child: CommercePanel(api: api, copy: const QuickCopy('en'), tab: tab),
+    ),
+  ),
+);
+
+void main() {
+  testWidgets('partner acceptance is not confirmed visibility', (tester) async {
+    final api = CommerceApi(
+      'https://commerce.example.test',
+      sellerScope: 's1',
+      credentialProvider: () async => const CommerceCredential('s1', 'fixture'),
+      client: MockClient(
+        (request) async => http.Response(
+          jsonEncode([
+            {
+              'seller_id': 's1',
+              'catalog_id': 'pot',
+              'name': 'Clay pot',
+              'status': 'SUBMISSION_ACCEPTED',
+              'revision': 4,
+              'unit_price_paise': 15025,
+              'available': 5,
+              'reserved': 0,
+              'on_hand': 5,
+              'prepared_asset': {'asset_id': 'asset'},
+            },
+          ]),
+          200,
+        ),
+      ),
+    );
+    addTearDown(api.close);
+    await tester.pumpWidget(surface(api, CommerceTab.catalogue));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Partner accepted · visibility not confirmed'),
+      findsOneWidget,
+    );
+    expect(find.text('Request publication'), findsNothing);
+    expect(find.text('Visibility confirmed by partner'), findsNothing);
+    expect(find.text('Price: ₹150.25'), findsOneWidget);
+  });
+
+  testWidgets(
+    'publication requires explicit confirmation and sends requested intent',
+    (tester) async {
+      var submitted = false;
+      final api = CommerceApi(
+        'https://commerce.example.test',
+        sellerScope: 's1',
+        credentialProvider: () async =>
+            const CommerceCredential('s1', 'fixture'),
+        client: MockClient((request) async {
+          if (request.method == 'POST') {
+            expect(jsonDecode(request.body), {
+              'expected_revision': 2,
+              'visible': true,
+            });
+            submitted = true;
+            return http.Response('{"seller_id":"s1"}', 200);
+          }
+          return http.Response(
+            jsonEncode([
+              {
+                'seller_id': 's1',
+                'catalog_id': 'pot',
+                'name': 'Clay pot',
+                'status': submitted ? 'SUBMISSION_PENDING' : 'LOCAL_APPROVED',
+                'revision': 2,
+                'unit_price_paise': 15025,
+                'available': 5,
+                'reserved': 0,
+                'on_hand': 5,
+                'prepared_asset': {'asset_id': 'asset'},
+              },
+            ]),
+            200,
+          );
+        }),
+      );
+      addTearDown(api.close);
+      await tester.pumpWidget(surface(api, CommerceTab.catalogue));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Request publication'));
+      await tester.pumpAndSettle();
+      expect(submitted, isFalse);
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(submitted, isTrue);
+      expect(find.text('Publication requested'), findsOneWidget);
+      expect(find.text('Visibility confirmed by partner'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'order action is seller intent and missing payout stays unknown',
+    (tester) async {
+      var accepted = false;
+      final api = CommerceApi(
+        'https://commerce.example.test',
+        sellerScope: 's1',
+        credentialProvider: () async =>
+            const CommerceCredential('s1', 'fixture'),
+        client: MockClient((request) async {
+          if (request.method == 'POST') {
+            expect(jsonDecode(request.body), {
+              'expected_revision': 1,
+              'action': 'accept',
+            });
+            accepted = true;
+            return http.Response('{"seller_id":"s1"}', 200);
+          }
+          if (request.url.path.endsWith('/orders')) {
+            return http.Response(
+              jsonEncode([
+                {
+                  'seller_id': 's1',
+                  'order_id': 'order1',
+                  'state': accepted ? 'ACCEPTED' : 'RESERVED',
+                  'revision': accepted ? 2 : 1,
+                  'cancel_requested': false,
+                  'lines': [
+                    {
+                      'seller_id': 's1',
+                      'catalog_id': 'pot',
+                      'quantity': 2,
+                      'unit_price_paise': 15025,
+                    },
+                  ],
+                  'merchandise_total_paise': 30050,
+                },
+              ]),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/earnings')) {
+            return http.Response(
+              jsonEncode([
+                {
+                  'seller_id': 's1',
+                  'order_id': 'order1',
+                  'status': 'AWAITING_PARTNER_PAYOUT',
+                  'expected_net_paise': 29000,
+                  'reported_payout_paise': null,
+                  'variance_paise': null,
+                  'order_changed_since_report': false,
+                },
+              ]),
+              200,
+            );
+          }
+          return http.Response(
+            '[{"seller_id":"s1","catalog_id":"pot","name":"Clay pot"}]',
+            200,
+          );
+        }),
+      );
+      addTearDown(api.close);
+      await tester.pumpWidget(surface(api, CommerceTab.orders));
+      await tester.pumpAndSettle();
+      expect(find.text('Clay pot × 2 · ₹150.25'), findsOneWidget);
+      expect(
+        find.text('Merchandise total (not payout): ₹300.50'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Accept order'));
+      await tester.pumpAndSettle();
+      expect(accepted, isTrue);
+      expect(find.text('Accepted by seller'), findsOneWidget);
+      await tester.pumpWidget(surface(api, CommerceTab.earnings));
+      await tester.pumpAndSettle();
+      expect(find.text('Payout not reported'), findsOneWidget);
+      expect(
+        find.text('Partner-reported payout: Not reported'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('This is a partner statement, not bank confirmation.'),
+        findsOneWidget,
+      );
+    },
+  );
+  testWidgets(
+    'home only connects commerce when local profile matches verified seller',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final language = LanguageController(autoLoad: false);
+      final profile = SellerProfileController(
+        storageService: StorageService(),
+        autoLoad: false,
+      );
+      addTearDown(language.dispose);
+      addTearDown(profile.dispose);
+      await language.setLanguagePreferences(
+        mode: LanguageDisplayMode.single,
+        primaryCode: 'en',
+      );
+      await profile.saveProfile(
+        const SellerProfile(
+          sellerId: 's1',
+          name: 'Fixture',
+          clusterName: 'Fixture village',
+        ),
+      );
+      var requests = 0;
+      final api = CommerceApi(
+        'https://commerce.example.test',
+        sellerScope: 's1',
+        credentialProvider: () async =>
+            const CommerceCredential('s1', 'fixture'),
+        client: MockClient((r) async {
+          requests++;
+          return http.Response('[]', 200);
+        }),
+      );
+      addTearDown(api.close);
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: language),
+            ChangeNotifierProvider.value(value: profile),
+          ],
+          child: MaterialApp(home: QuickListingHome(commerce: api)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.receipt_long_outlined));
+      await tester.pumpAndSettle();
+      expect(find.text('Partner orders'), findsOneWidget);
+      expect(requests, 2);
+      await profile.saveProfile(
+        const SellerProfile(
+          sellerId: 's2',
+          name: 'Second fixture',
+          clusterName: 'Fixture village',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Partner orders'), findsNothing);
+      expect(
+        find.text(
+          'Live orders are not connected to this preview. No order status has been invented.',
+        ),
+        findsOneWidget,
+      );
+      expect(requests, 2);
+    },
+  );
+
+  testWidgets(
+    'only authenticated sellers own approved intake may be imported',
+    (tester) async {
+      var imports = 0;
+      final own = ListingDraft()
+        ..name = 'Own approved record'
+        ..connectedSessionId = 'own-session'
+        ..approvedRevision = 0
+        ..connectedReceipt = {'seller_id': 's1', 'session_revision': 3};
+      final other = ListingDraft()
+        ..name = 'Other seller record'
+        ..connectedSessionId = 'other-session'
+        ..approvedRevision = 0
+        ..connectedReceipt = {'seller_id': 's2', 'session_revision': 3};
+      final api = CommerceApi(
+        'https://commerce.example.test',
+        sellerScope: 's1',
+        credentialProvider: () async =>
+            const CommerceCredential('s1', 'fixture'),
+        client: MockClient((r) async {
+          if (r.method == 'POST') {
+            imports++;
+            expect(jsonDecode(r.body), {
+              'session_id': 'own-session',
+              'session_revision': 3,
+            });
+            return http.Response('{"seller_id":"s1"}', 200);
+          }
+          return http.Response('[]', 200);
+        }),
+      );
+      addTearDown(api.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: CommercePanel(
+                api: api,
+                copy: const QuickCopy('en'),
+                tab: CommerceTab.catalogue,
+                localDrafts: [own, other],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Own approved record'), findsOneWidget);
+      expect(find.text('Other seller record'), findsNothing);
+      await tester.tap(find.text('Prepare catalogue record'));
+      await tester.pumpAndSettle();
+      expect(imports, 1);
+    },
+  );
+}

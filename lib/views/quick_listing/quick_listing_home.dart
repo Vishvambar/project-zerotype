@@ -6,6 +6,8 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../config/routes.dart';
+import '../../services/commerce_api.dart';
+import '../commerce/commerce_panel.dart';
 import '../../controllers/language_controller.dart';
 import '../../controllers/seller_profile_controller.dart';
 import '../screens/language_selection_screen.dart';
@@ -15,9 +17,15 @@ import 'listing_store.dart';
 import 'quick_listing_copy.dart';
 import 'quick_listing_screen.dart';
 
-/// Standalone local-first artisan workspace; live operations are not connected.
+/// Artisan workspace. Commerce uses a separately authenticated API when supplied.
 class QuickListingHome extends StatefulWidget {
-  const QuickListingHome({super.key, this.store, this.retrieveLostPhoto});
+  const QuickListingHome({
+    super.key,
+    this.store,
+    this.retrieveLostPhoto,
+    this.commerce,
+  });
+  final CommerceApi? commerce;
   final ListingStore? store;
   final Future<LostDataResponse> Function()? retrieveLostPhoto;
   @override
@@ -31,6 +39,9 @@ class _QuickListingHomeState extends State<QuickListingHome> {
   Future<List<ListingDraft>>? _drafts;
   String? _namespace;
   var _copy = const QuickCopy('en');
+  CommerceApi? get _commerce =>
+      widget.commerce?.sellerScope == _namespace ? widget.commerce : null;
+
   String t(String en, String hi, String mr) => _copy.t(en, hi, mr);
 
   @override
@@ -208,7 +219,30 @@ class _QuickListingHomeState extends State<QuickListingHome> {
                       ),
                     if (_tab == 0) ..._home(drafts),
                     if (_tab == 1) ..._products(drafts),
-                    if (_tab == 2)
+                    if (_tab == 1 && _commerce != null)
+                      CommercePanel(
+                        key: ValueKey((widget.commerce, CommerceTab.catalogue)),
+                        api: _commerce!,
+                        copy: _copy,
+                        tab: CommerceTab.catalogue,
+                        localDrafts: drafts,
+                      ),
+                    if (_tab == 2 && _commerce != null)
+                      CommercePanel(
+                        key: ValueKey((widget.commerce, CommerceTab.orders)),
+                        api: _commerce!,
+                        copy: _copy,
+                        tab: CommerceTab.orders,
+                      ),
+                    if (_tab == 3 && _commerce != null)
+                      CommercePanel(
+                        key: ValueKey((widget.commerce, CommerceTab.earnings)),
+                        api: _commerce!,
+                        copy: _copy,
+                        tab: CommerceTab.earnings,
+                      ),
+
+                    if (_tab == 2 && _commerce == null)
                       _unavailable(
                         Icons.receipt_long_outlined,
                         t('Orders', 'ऑर्डर', 'ऑर्डर'),
@@ -218,7 +252,7 @@ class _QuickListingHomeState extends State<QuickListingHome> {
                           'या आवृत्तीत लाइव्ह ऑर्डर जोडलेल्या नाहीत.',
                         ),
                       ),
-                    if (_tab == 3)
+                    if (_tab == 3 && _commerce == null)
                       _unavailable(
                         Icons.account_balance_wallet_outlined,
                         t('Earnings', 'कमाई', 'कमाई'),
@@ -406,11 +440,17 @@ class _QuickListingHomeState extends State<QuickListingHome> {
     ),
     const SizedBox(height: 8),
     Text(
-      t(
-        'Local frontend preview • no live marketplace activity',
-        'स्थानीय संस्करण • कोई लाइव बाज़ार गतिविधि नहीं',
-        'स्थानिक आवृत्ती • लाइव्ह बाजार व्यवहार नाही',
-      ),
+      _commerce == null
+          ? t(
+              'Local frontend preview • no live marketplace activity',
+              'स्थानीय संस्करण • कोई लाइव बाज़ार गतिविधि नहीं',
+              'स्थानिक आवृत्ती • लाइव्ह बाजार व्यवहार नाही',
+            )
+          : t(
+              'Commerce enabled · publication and orders follow partner confirmation.',
+              'व्यापार उपलब्ध है · प्रकाशन और ऑर्डर साथी की पुष्टि पर निर्भर हैं।',
+              'व्यापार उपलब्ध आहे · प्रकाशन व ऑर्डर भागीदाराच्या पुष्टीवर अवलंबून.',
+            ),
       textAlign: TextAlign.center,
       style: const TextStyle(color: ink),
     ),
