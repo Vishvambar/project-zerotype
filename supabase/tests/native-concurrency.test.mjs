@@ -40,7 +40,7 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
  $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
  INSERT INTO auth.users VALUES ('${S}'),('${P}');`);
- for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql']) {
+ for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql']) {
   await setup.query(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
  }
  await setup.query(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1');
@@ -64,4 +64,21 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
  assert.deepEqual(counts,{orders:1,commands:1,events:1,reserved:1});
  const seller=await connect(database);connections.push(seller);await setUser(seller,S);
  await assert.rejects(seller.query("SELECT bzs_catalogue_command('pot','lower','stock','{\"expected_revision\":2,\"on_hand\":0}'::jsonb)"),/STOCK_BELOW_RESERVED/);
+ // Exercise the newly ported state machine against native PostgreSQL too.
+ const order='order'+win;
+ const sell=(key,body)=>seller.query('SELECT bzs_seller_order_action($1,$2,$3::jsonb)',[order,key,JSON.stringify(body)]);
+ const event=(key,body)=>workers[0].query("SELECT bzs_partner_order_event('s1',$1,$2,$3::jsonb)",[order,key,JSON.stringify(body)]);
+ await sell('accept',{expected_revision:1,action:'accept'});
+ await sell('pack',{expected_revision:2,action:'pack'});
+ await event('handoff',{expected_revision:3,event:'handoff'});
+ await event('deliver',{expected_revision:4,event:'deliver'});
+ const partnerCase=(key,action,body)=>workers[0].query("SELECT bzs_partner_case_command('s1',$1,'return1',$2,$3,$4::jsonb)",[order,key,action,JSON.stringify(body)]);
+ await partnerCase('return-request','return_request',{expected_order_revision:5,reason:'fixture',lines:[{catalog_id:'pot',quantity:1}]});
+ await partnerCase('return-receive','return_event',{expected_revision:1,event:'received'});
+ await seller.query("SELECT bzs_seller_case_command($1,'return1','inspect','return_inspect',$2::jsonb)",[order,JSON.stringify({expected_revision:2,lines:[{catalog_id:'pot',sellable_quantity:1}]})]);
+ const returns=await Promise.all(workers.map(c=>c.query("SELECT bzs_partner_case_command('s1',$1,'return1','complete','return_event',$2::jsonb) AS value",[order,JSON.stringify({expected_revision:3,event:'complete'})])));
+ for(const r of returns) assert.equal(r.rows[0].value.state,'COMPLETED');
+ const final=(await setup.query("SELECT on_hand,reserved FROM bzs_private.commerce_products")).rows[0];
+ assert.deepEqual(final,{on_hand:1,reserved:0});
+
 });

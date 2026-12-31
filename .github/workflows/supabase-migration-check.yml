@@ -33,6 +33,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
       - run: npm test
       - name: Real PostgreSQL concurrent transaction test (synthetic local service only)
         run: node --test native-concurrency.test.mjs
