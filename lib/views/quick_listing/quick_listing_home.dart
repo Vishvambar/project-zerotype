@@ -562,6 +562,65 @@ class _QuickListingHomeState extends State<QuickListingHome> {
     ];
   }
 
+  Future<void> _discardDraft(ListingDraft draft) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          t(
+            'Discard local draft?',
+            'स्थानीय ड्राफ्ट हटाएँ?',
+            'स्थानिक मसुदा काढायचा?',
+          ),
+        ),
+        content: Text(
+          t(
+            'Remove this draft and its new app-owned media from this device. Server copies, older files and gallery originals are not erased.',
+            'इस डिवाइस से ड्राफ्ट और नई ऐप कॉपी हटाएँ। सर्वर कॉपी, पुरानी फ़ाइलें और गैलरी की मूल फोटो नहीं हटेंगी।',
+            'या डिव्हाइसवरील मसुदा व नवीन अॅप कॉपी काढा. सर्व्हर कॉपी, जुन्या फाईल्स व गॅलरीतील मूळ फोटो काढले जाणार नाहीत.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(t('Cancel', 'रद्द करें', 'रद्द करा')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(t('Discard draft', 'ड्राफ्ट हटाएँ', 'मसुदा काढा')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirm != true) return;
+    final store = _store;
+    String message;
+    try {
+      final clean = await store.discardLocalDraft(draft.id, draft.revision);
+      message = clean
+          ? t(
+              'Local draft removed.',
+              'स्थानीय ड्राफ्ट हट गया।',
+              'स्थानिक मसुदा काढला.',
+            )
+          : t(
+              'Draft removed; older or unconfirmed local files may remain.',
+              'ड्राफ्ट हट गया; पुरानी या अपुष्ट फ़ाइलें रह सकती हैं।',
+              'मसुदा काढला; जुन्या किंवा अपुष्ट फाईल्स राहू शकतात.',
+            );
+    } catch (_) {
+      message = t(
+        'Could not confirm local removal. Refresh and check.',
+        'हटाने की पुष्टि नहीं हुई। ताज़ा कर जाँचें।',
+        'काढण्याची पुष्टी झाली नाही. ताजे करून तपासा.',
+      );
+    }
+    if (!mounted || !identical(store, _store)) return;
+    _reload();
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Widget _draftTile(ListingDraft draft) => Card(
     color: Colors.white,
     elevation: 0,
@@ -597,7 +656,21 @@ class _QuickListingHomeState extends State<QuickListingHome> {
               )
             : t('Draft · Continue', 'ड्राफ्ट · आगे बढ़ें', 'मसुदा · पुढे जा'),
       ),
-      trailing: const Icon(Icons.chevron_right),
+      trailing:
+          widget.merchant != null &&
+              !draft.approved &&
+              draft.connectedSessionId == null &&
+              draft.connectedReceipt == null
+          ? IconButton(
+              tooltip: t(
+                'Discard local draft',
+                'स्थानीय ड्राफ्ट हटाएँ',
+                'स्थानिक मसुदा काढा',
+              ),
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () => _discardDraft(draft),
+            )
+          : const Icon(Icons.chevron_right),
       onTap: () => _open(draft),
     ),
   );

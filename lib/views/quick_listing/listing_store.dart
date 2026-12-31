@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -17,15 +18,49 @@ class ListingStore {
   final Future<Directory> Function()? mediaRoot;
   static const _pendingPhotoKey = 'bazaarsetu_pending_photo_pick_v1';
   static const prefix = 'bazaarsetu_quick_listing_v2_';
-  Future<void> _pending = Future<void>.value();
+  // Separate store instances in the same isolate share serialized namespace
+  // writes, so a stale screen cannot recreate a discarded draft.
+  static final _writes = <String, Future<void>>{};
+  Future<void> _localPending = Future<void>.value();
+  Future<void> get _pending =>
+      _merchant ? (_writes[key] ?? Future<void>.value()) : _localPending;
+
+  void _trackWrite(Future<void> next) {
+    final tracked = next.catchError((Object _) {});
+    if (!_merchant) {
+      _localPending = tracked;
+      return;
+    }
+    _writes[key] = tracked;
+    unawaited(
+      tracked.then((_) {
+        if (identical(_writes[key], tracked)) _writes.remove(key);
+      }),
+    );
+  }
 
   String get key => '$prefix$namespace';
+  String get _discardKey => '${key}_discarded';
+  bool get _merchant => RegExp(r'^merchant_[0-9a-f-]{36}$').hasMatch(namespace);
+
+  Set<String> _discarded(SharedPreferences prefs) =>
+      (prefs.getStringList(_discardKey) ?? []).toSet();
+
+  Future<void> _checkNotDiscarded(String id) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (_discarded(prefs).contains(id)) {
+      throw StateError('Draft was discarded');
+    }
+  }
 
   /// Load within the selected device/profile workspace.
   Future<List<ListingDraft>> load() async {
     await _pending;
     final prefs = await SharedPreferences.getInstance();
-    return _decode(prefs.getString(key));
+    final discarded = _discarded(prefs);
+    return _decode(prefs.getString(key))
+        .where((d) => !discarded.contains(d.id))
+        .toList();
   }
 
   List<ListingDraft> _decode(String? raw) {
@@ -57,7 +92,13 @@ class ListingStore {
     if (kIsWeb) snapshot.voicePath = null;
     final next = _pending.then((_) async {
       final prefs = await SharedPreferences.getInstance();
-      final drafts = _decode(prefs.getString(key));
+      final discarded = _discarded(prefs);
+      if (discarded.contains(snapshot.id)) {
+        throw StateError('Draft was discarded');
+      }
+      final drafts = _decode(prefs.getString(key))
+          .where((d) => !discarded.contains(d.id))
+          .toList();
       final index = drafts.indexWhere((d) => d.id == snapshot.id);
       if (index < 0) {
         drafts.insert(0, snapshot);
@@ -88,7 +129,7 @@ class ListingStore {
       }
     });
     // A failed write must not permanently poison later explicit retries.
-    _pending = next.catchError((Object _) {});
+    _trackWrite(next);
     return next;
   }
 
@@ -130,6 +171,10 @@ class ListingStore {
     final marker = jsonDecode(raw) as Map;
     if (marker['namespace'] != namespace) return null;
     final id = marker['draftId'] as String;
+    if (_discarded(prefs).contains(id)) {
+      await clearPhotoPick(id);
+      return null;
+    }
     final revision = marker['revision'] as int;
     final drafts = await load();
     final matches = drafts.where((d) => d.id == id);
@@ -168,6 +213,7 @@ class ListingStore {
 
   /// Persist the actual user photo on native devices, and only a review thumbnail on web.
   Future<ListingPhoto> retainPhoto(String draftId, XFile file) async {
+    await _checkNotDiscarded(draftId);
     final length = await file.length();
     if (length <= 0) throw const FormatException('Empty photo');
     if (length > 20 * 1024 * 1024) {
@@ -184,6 +230,13 @@ class ListingStore {
       // provider returns a filename with no useful extension.
       original = '${directory.path}/$id.$extension';
       await file.saveTo(original);
+      try {
+        await _checkNotDiscarded(draftId);
+      } catch (_) {
+        // Only the newly generated file in this app-owned scoped directory.
+        if (await File(original).exists()) await File(original).delete();
+        rethrow;
+      }
     }
     return ListingPhoto(
       id: id,
@@ -195,21 +248,119 @@ class ListingStore {
 
   /// Copy a native temporary recording into app-owned storage. Browser clips are session-only.
   Future<String> retainVoice(String draftId, String recordingPath) async {
+    await _checkNotDiscarded(draftId);
     if (kIsWeb) return recordingPath;
     final directory = await _mediaDirectory(draftId);
     final path = '${directory.path}/${const Uuid().v4()}.wav';
     await XFile(recordingPath).saveTo(path);
+    try {
+      await _checkNotDiscarded(draftId);
+    } catch (_) {
+      if (await File(path).exists()) await File(path).delete();
+      rethrow;
+    }
     return path;
   }
 
-  Future<Directory> _mediaDirectory(String draftId) async {
+  /// Remove only an unapproved merchant draft's local record and newly
+  /// account-scoped app copies. No private-AI/server/partner deletion is implied.
+  /// A durable tombstone is written first to fence stale saves/camera callbacks.
+  Future<bool> discardLocalDraft(String draftId, int expectedRevision) {
+    if (!_merchant) throw StateError('Verified merchant namespace required');
+    var mediaCleaned = true;
+    final next = _pending.then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      final discarded = _discarded(prefs);
+      final drafts = _decode(prefs.getString(key));
+      final index = drafts.indexWhere((draft) => draft.id == draftId);
+      if (index < 0 || discarded.contains(draftId)) {
+        throw StateError('Draft no longer exists');
+      }
+      final draft = drafts[index];
+      if (draft.revision != expectedRevision ||
+          draft.approved ||
+          draft.connectedSessionId != null ||
+          draft.connectedReceipt != null) {
+        throw StateError(
+          'Draft changed or is connected to an approved workflow',
+        );
+      }
+      final directory = await _safeMediaDirectory(draftId, create: false);
+      // Older releases retained originals outside the merchant namespace. Do
+      // not infer ownership of arbitrary stored paths or delete gallery files.
+      final paths = <String>[
+        for (final photo in draft.photos)
+          if (photo.originalPath != null) photo.originalPath!,
+        if (draft.voicePath != null) draft.voicePath!,
+      ];
+      if (paths.any((path) => !path.startsWith('${directory.path}/'))) {
+        mediaCleaned = false;
+      }
+      discarded.add(draftId);
+      if (!await prefs.setStringList(_discardKey, discarded.toList())) {
+        throw StateError('Could not fence discarded draft');
+      }
+      drafts.removeAt(index);
+      if (!await prefs.setString(
+        key,
+        jsonEncode(
+          drafts
+              .where((d) => !discarded.contains(d.id))
+              .map((d) => d.toJson())
+              .toList(),
+        ),
+      )) {
+        throw StateError('Could not remove saved draft record');
+      }
+      await clearPhotoPick(draftId);
+      try {
+        if (await directory.exists()) await directory.delete(recursive: true);
+      } catch (_) {
+        mediaCleaned = false;
+      }
+    });
+    _trackWrite(next);
+    return next.then((_) => mediaCleaned);
+  }
+
+  Future<Directory> _mediaDirectory(String draftId) =>
+      _safeMediaDirectory(draftId, create: true);
+
+  Future<Directory> _safeMediaDirectory(
+    String draftId, {
+    required bool create,
+  }) async {
     if (!RegExp(r'^[a-f0-9-]{36}$').hasMatch(draftId)) {
       throw StateError('Invalid local draft ID');
     }
     final root =
         await (mediaRoot?.call() ?? getApplicationDocumentsDirectory());
-    final directory = Directory('${root.path}/quick-listing/$draftId');
-    return directory.create(recursive: true);
+    if (!_merchant) {
+      final legacy = Directory('${root.path}/quick-listing/$draftId');
+      return create ? legacy.create(recursive: true) : legacy;
+    }
+    // Every path component beneath the app-owned root must be an actual
+    // directory (or missing), never a symlink. No arbitrary saved paths used.
+    if (create && !await root.exists()) await root.create(recursive: true);
+    final canonicalRoot = await root.exists()
+        ? await root.resolveSymbolicLinks()
+        : root.absolute.path;
+    var directory = Directory(canonicalRoot);
+    for (final part in ['quick-listing', namespace, draftId]) {
+      directory = Directory('${directory.path}/$part');
+      final type = await FileSystemEntity.type(
+        directory.path,
+        followLinks: false,
+      );
+      if (type != FileSystemEntityType.notFound &&
+          type != FileSystemEntityType.directory) {
+        throw StateError('Unsafe draft media directory');
+      }
+      if (create && type == FileSystemEntityType.notFound) {
+        await directory.create();
+      }
+    }
+    return directory;
   }
 }
 

@@ -60,3 +60,18 @@ token in the app or `.env` asset.
    Android encrypted-storage/backup and privacy deletion policies, and iOS
    AppAuth response-cache behavior under separate review before release.
 4. No native APK or provider accounts created by this sprint; fixture tests only.
+
+## Local draft lifecycle
+New merchant capture media is stored under the verified merchant namespace
+(derived from origin + seller), then draft UUID; pilot data keeps its existing
+path. A seller may explicitly discard an unapproved, currently unconnected
+draft from this device. A durable local tombstone precedes removal and fences
+queued/stale saves and camera recovery across store instances. Scoped paths are
+checked for symlinks; arbitrary saved paths, legacy/global capture locations,
+gallery originals and other sellers' files are never deleted by this action.
+If cleanup cannot be verified, the UI states that older/unconfirmed files may
+remain. This does not revoke consent or remove private AI sessions, public
+catalogue data, partner records, or backups. A prior server upload may still
+exist even if a later edit cleared the local session reference. Server-side
+withdrawal, processor propagation, encrypted local storage and managed retention
+remain independent release gates.

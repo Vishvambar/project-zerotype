@@ -145,6 +145,105 @@ void main() {
     expect((await ListingStore(namespace: 'two').load()).single.name, 'Two');
   });
 
+  test('merchant discard is account-scoped, rejects stale saves and preserves other media', () async {
+    final temp = await Directory.systemTemp.createTemp('merchant-discard-');
+    addTearDown(() => temp.delete(recursive: true));
+    const namespaceA = 'merchant_11111111-1111-4111-8111-111111111111';
+    const namespaceB = 'merchant_22222222-2222-4222-8222-222222222222';
+    final a = ListingStore(namespace: namespaceA, mediaRoot: () async => temp);
+    final b = ListingStore(namespace: namespaceB, mediaRoot: () async => temp);
+    final draftA = ListingDraft()..name = 'A';
+    final draftB = ListingDraft(id: draftA.id)..name = 'B';
+    final image = Uint8List.fromList(
+      img.encodeJpg(img.Image(width: 80, height: 80)),
+    );
+    await a.finishPhotoPick(draftA, XFile.fromData(image, name: 'a.jpg'));
+    await b.finishPhotoPick(draftB, XFile.fromData(image, name: 'b.jpg'));
+    expect(draftA.photos.single.originalPath, contains('/$namespaceA/'));
+    expect(draftB.photos.single.originalPath, contains('/$namespaceB/'));
+    await a.beginPhotoPick(draftA);
+    final stale = ListingDraft.fromJson(draftA.toJson());
+    await expectLater(
+      a.discardLocalDraft(draftA.id, draftA.revision - 1),
+      throwsStateError,
+    );
+    expect(await a.discardLocalDraft(draftA.id, draftA.revision), true);
+    final restarted = ListingStore(
+      namespace: namespaceA,
+      mediaRoot: () async => temp,
+    );
+    expect(await restarted.load(), isEmpty);
+    expect(await restarted.pendingPhotoDraft(), isNull);
+    expect(await File(draftA.photos.single.originalPath!).exists(), false);
+    expect(await File(draftB.photos.single.originalPath!).exists(), true);
+    expect((await b.load()).single.name, 'B');
+    await expectLater(restarted.save(stale), throwsStateError);
+    await expectLater(
+      restarted.retainPhoto(draftA.id, XFile.fromData(image)),
+      throwsStateError,
+    );
+  });
+
+  test(
+    'discard refuses connected drafts and never deletes arbitrary saved paths',
+    () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'merchant-discard-legacy-',
+      );
+      addTearDown(() => temp.delete(recursive: true));
+      final store = ListingStore(
+        namespace: 'merchant_11111111-1111-4111-8111-111111111111',
+        mediaRoot: () async => temp,
+      );
+      final connected = ListingDraft()
+        ..name = 'Sent'
+        ..connectedSessionId = 'session';
+      await store.save(connected);
+      await expectLater(
+        store.discardLocalDraft(connected.id, connected.revision),
+        throwsStateError,
+      );
+      final outside = File('${temp.path}/legacy-original.jpg');
+      await outside.writeAsBytes([1, 2, 3]);
+      final draft = ListingDraft()..name = 'Legacy';
+      draft.photos.add(
+        ListingPhoto(id: 'old', thumbnail: 'AA==', originalPath: outside.path),
+      );
+      draft.changed();
+      await store.save(draft);
+      expect(await store.discardLocalDraft(draft.id, draft.revision), false);
+      expect(await outside.exists(), true);
+      expect((await store.load()).single.id, connected.id);
+    },
+  );
+
+  test('discard refuses symlinked media directory', () async {
+    final temp = await Directory.systemTemp.createTemp(
+      'merchant-discard-link-',
+    );
+    addTearDown(() => temp.delete(recursive: true));
+    const namespace = 'merchant_11111111-1111-4111-8111-111111111111';
+    final store = ListingStore(
+      namespace: namespace,
+      mediaRoot: () async => temp,
+    );
+    final draft = ListingDraft()..name = 'Draft';
+    await store.save(draft);
+    final outside = await Directory('${temp.path}/outside').create();
+    final marker = File('${outside.path}/keep');
+    await marker.writeAsString('preserve');
+    await Directory('${temp.path}/quick-listing/$namespace')
+        .create(recursive: true);
+    await Link('${temp.path}/quick-listing/$namespace/${draft.id}')
+        .create(outside.path);
+    await expectLater(
+      store.discardLocalDraft(draft.id, draft.revision),
+      throwsStateError,
+    );
+    expect(await marker.readAsString(), 'preserve');
+    expect((await store.load()).single.id, draft.id);
+  });
+
   test('sample is never persisted', () async {
     final store = ListingStore();
     await store.save(ListingDraft(demo: true)..name = 'Example');
