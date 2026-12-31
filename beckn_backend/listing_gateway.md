@@ -40,3 +40,32 @@ injected visual observations and an ephemeral test-only Ed25519 key; it
 imports the authoritative receipt and stages identical bytes in commerce.
 Not evidence of live GPU behavior, real identity, partner enrollment or
 ONDC publication. The legacy and pilot modes are not production authentication.
+
+## Isolated merchant host (operator configuration)
+
+For the new host, use the separate `app.merchant_config:create_app_from_config`
+factory, not legacy `main.py`. The example config is
+`merchant-config.example.json` (placeholders only). Configure a real trusted
+issuer and resource audience, pinned public verification keys, explicit
+subject/client ID → seller or partner enrollment, and per-seller partner
+assignment. The gateway Ed25519 signing key must be distinct from issuer keys
+and stored with owner-only file permissions outside the repo.
+
+The API expects RFC 9068-style signed access tokens with explicit at+jwt type,
+issuer, exact audience, subject, client ID, jti, issued and expiry times,
+and seller:commerce or partner:commerce scope. ID tokens, pilot headers,
+unenrolled subjects, unknown clients, wrong roles and expired tokens fail closed.
+This profile has a 15-minute maximum access-token lifetime. Provider-specific
+configuration, authorization-code/PKCE login and token refresh are not yet
+implemented. Key rotation and enrollment changes require operator reload;
+production bearer-token sender constraints and revocation remain separate work.
+
+After provisioning configuration and restricted private AI service, use:
+    BAAZARSETU_MERCHANT_CONFIG_FILE=/absolute/path/to/config.json \
+      uvicorn app.merchant_config:create_app_from_config --factory --host 127.0.0.1
+
+The host supports authenticated listing intake/read/retry/answers/approve and
+prepared preview, plus commerce seller/partner routes and /api/v2/commerce/me.
+Ingress has bounded total JSON and multipart body sizes plus per-file limits.
+No legacy routes, public storage, API docs or live ONDC network adapter are
+mounted. This is CPU-tested code, not evidence of deployed infrastructure.

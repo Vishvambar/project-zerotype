@@ -26,6 +26,7 @@ AUDIENCE = "baazarsetu-ai-listing"
 TOKEN_TYPE = "baazarsetu-listing+jwt"
 ROOT = "/api/v2/listing-sessions"
 MAX_RECEIPT_BYTES = 65_536
+MAX_SESSION_BYTES = 256 * 1024
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 HASH = re.compile(r"[0-9a-f]{64}")
 SELLER = re.compile(r"[A-Za-z0-9_-]{1,80}")
@@ -85,15 +86,17 @@ class ListingGateway:
             if (
                 str(UUID(session)) != session
                 or type(revision) is not int
-                or revision < 0
+                or revision < -1
             ):
                 raise ValueError
         except (ValueError, TypeError, AttributeError) as exc:
             raise CommerceError("INVALID_LISTING_SCOPE", 422) from exc
 
-    def _get(self, seller, session, revision, suffix, operation, max_bytes):
+    def _exchange(
+        self, seller, session, revision, method, path, operation, max_bytes, **kwargs
+    ):
+        """Send one exact signed operation with bounded response bytes."""
         self._scope(seller, session, revision)
-        path = f"{ROOT}/{session}/{suffix}"
         now = int(time.time())
         token = jwt.encode(
             {
@@ -103,11 +106,11 @@ class ListingGateway:
                 "sid": session,
                 "rev": revision,
                 "op": operation,
-                "method": "GET",
+                "method": method,
                 "path": path,
                 "iat": now,
                 "nbf": now,
-                "exp": now + 30,
+                "exp": now + (60 if operation == "session:create" else 30),
                 "jti": str(uuid4()),
             },
             self._key,
@@ -116,19 +119,25 @@ class ListingGateway:
         )
         try:
             with self._client.stream(
-                "GET",
+                method,
                 self.endpoint + path,
-                params={"expected_revision": revision},
                 headers={
                     "Authorization": "Bearer " + token,
                     "Accept-Encoding": "identity",
                 },
+                **kwargs,
             ) as response:
                 if response.status_code in {401, 403, 404}:
                     raise CommerceError("AI_LISTING_NOT_AUTHORIZED", 404)
                 if response.status_code == 409:
                     raise CommerceError("AI_LISTING_NOT_CURRENT")
-                if response.status_code != 200:
+                if response.status_code == 422:
+                    raise CommerceError("AI_LISTING_INPUT_INVALID", 422)
+                if response.status_code not in (
+                    {200, 202}
+                    if operation in {"session:create", "session:retry"}
+                    else {200}
+                ):
                     raise CommerceError("AI_LISTING_UNAVAILABLE", 503)
                 # Reject compressed upstream bodies to avoid decompression bombs.
                 if (
@@ -144,6 +153,130 @@ class ListingGateway:
                 return bytes(data), response.headers
         except httpx.HTTPError as exc:
             raise CommerceError("AI_LISTING_UNAVAILABLE", 503) from exc
+
+    def _get(self, seller, session, revision, suffix, operation, max_bytes):
+        """Get a revision-bound receipt or prepared-image export."""
+        if type(revision) is not int or revision < 0:
+            raise CommerceError("INVALID_LISTING_SCOPE", 422)
+        return self._exchange(
+            seller,
+            session,
+            revision,
+            "GET",
+            f"{ROOT}/{session}/{suffix}",
+            operation,
+            max_bytes,
+            params={"expected_revision": revision},
+        )
+
+    @staticmethod
+    def _session_view(data, headers, seller, session):
+        """Validate the upstream session, including receipt owner and preview scope."""
+        try:
+            if (
+                headers.get("Content-Type", "").split(";")[0].lower()
+                != "application/json"
+            ):
+                raise ValueError
+            view = json.loads(data)
+            if (
+                not isinstance(view, dict)
+                or view.get("session_id") != session
+                or type(view.get("revision")) is not int
+                or view["revision"] < 0
+                or view.get("status")
+                not in {
+                    "QUEUED",
+                    "PROCESSING",
+                    "ACTION_REQUIRED",
+                    "RETRYABLE",
+                    "NEEDS_INPUT",
+                    "READY_TO_APPROVE",
+                    "APPROVED_LOCAL",
+                }
+            ):
+                raise ValueError
+            if (
+                view.get("studio_url") is not None
+                and view["studio_url"]
+                != f"{ROOT}/{session}/prepared-image?expected_revision={view['revision']}"
+            ):
+                raise ValueError
+            if view["status"] == "APPROVED_LOCAL":
+                receipt = ApprovedReceipt.model_validate(view.get("receipt"))
+                if (
+                    receipt.seller_id != seller
+                    or receipt.session_revision != view["revision"]
+                ):
+                    raise ValueError
+                # Phone needs the receipt data, not the private storage locator.
+                view["receipt"]["studio_image_url"] = view.get("studio_url")
+            return view
+        except (ValueError, TypeError, AttributeError, ValidationError) as exc:
+            raise CommerceError("AI_INVALID_SESSION_VIEW", 502) from exc
+
+    def create_session(self, seller, session, story, language, files):
+        """Forward only the checked seller intake files, never the phone token."""
+        data, headers = self._exchange(
+            seller,
+            session,
+            -1,
+            "POST",
+            ROOT,
+            "session:create",
+            MAX_SESSION_BYTES,
+            data={"session_id": session, "story_text": story, "language": language},
+            files=files,
+            timeout=httpx.Timeout(65, connect=5),
+        )
+        return self._session_view(data, headers, seller, session)
+
+    def read_session(self, seller, session):
+        """Read an existing session with a fresh owner-bound delegation."""
+        data, headers = self._exchange(
+            seller,
+            session,
+            -1,
+            "GET",
+            f"{ROOT}/{session}",
+            "session:read",
+            MAX_SESSION_BYTES,
+        )
+        return self._session_view(data, headers, seller, session)
+
+    def command_session(self, seller, session, revision, operation, body):
+        """Forward exact typed seller command, excluding any identity fields."""
+        routes = {
+            "session:answer": ("PATCH", "answers"),
+            "session:retry": ("POST", "retry"),
+            "session:approve": ("POST", "approve"),
+        }
+        if operation not in routes or type(revision) is not int or revision < 0:
+            raise CommerceError("INVALID_LISTING_SCOPE", 422)
+        method, suffix = routes[operation]
+        data, headers = self._exchange(
+            seller,
+            session,
+            revision,
+            method,
+            f"{ROOT}/{session}/{suffix}",
+            operation,
+            MAX_SESSION_BYTES,
+            json=body,
+        )
+        return self._session_view(data, headers, seller, session)
+
+    def preview_session(self, seller, session, revision):
+        """Send only the hash-verified prepared bytes for the seller's exact revision."""
+        data, headers = self._get(
+            seller, session, revision, "prepared-image", "asset:read", MAX_IMAGE_BYTES
+        )
+        mime = headers.get("Content-Type", "").split(";")[0].lower()
+        if mime not in {"image/png", "image/jpeg", "image/webp"} or hashlib.sha256(
+            data
+        ).hexdigest() != headers.get("X-Prepared-SHA256"):
+            raise CommerceError("AI_PREPARED_IMAGE_CHANGED")
+        return data, mime
 
     def resolve_receipt(self, seller: str, session: str, revision: int) -> dict:
         """Return authoritative JSON, validating scope without losing evidence fields."""

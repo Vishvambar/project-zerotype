@@ -1,0 +1,32 @@
+{
+  "issuer": "https://issuer.example.invalid",
+  "audience": "https://merchant.example.invalid",
+  "keys": [
+    {
+      "kid": "issuer-key-id",
+      "algorithm": "RS256",
+      "public_key_file": "/absolute/path/to/issuer-public.pem"
+    }
+  ],
+  "enrollments": [
+    {
+      "subject": "EXAMPLE_VERIFIED_SELLER_SUBJECT",
+      "client_id": "EXAMPLE_AUTHORIZED_MOBILE_CLIENT",
+      "role": "seller",
+      "actor_id": "example_seller"
+    },
+    {
+      "subject": "EXAMPLE_VERIFIED_PARTNER_SUBJECT",
+      "client_id": "EXAMPLE_AUTHORIZED_PARTNER_CLIENT",
+      "role": "partner",
+      "actor_id": "example_partner"
+    }
+  ],
+  "seller_partners": {
+    "example_seller": "example_partner"
+  },
+  "database_file": "/absolute/path/to/private/commerce.sqlite",
+  "ai_endpoint": "https://private-ai.example.invalid",
+  "ai_signing_key_file": "/absolute/path/to/private/gateway-signing-key.pem",
+  "ai_signing_key_id": "gateway-key-id"
+}

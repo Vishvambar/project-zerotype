@@ -153,3 +153,12 @@ sellers. The private AI branch is authorized for a distinct server-to-server
 delegation, exact receipt/derived-image retrieval and owner-bound access
 sprint. Preserve explicit single-seller mode; do not pass a spoofable seller ID
 from the phone, reuse pilot keys for seller auth, or expose private media.
+
+
+## Verified isolated gateway (31 Dec)
+[Operator and integration contract](../beckn_backend/listing_gateway.md).
+The authenticated merchant host now exists separately from legacy main.py.
+The real cross-repository CPU check executes authenticated intake, review,
+approval, exact receipt import and prepared WebP staging, including a second
+tenant denied access. Provider login, real sellers, production deployment
+and partner adapter remain gates; no live marketplace status is implied.

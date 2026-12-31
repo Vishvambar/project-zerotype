@@ -3,8 +3,9 @@
 > **Frontend V2 branch:** The original guided listing UI is preserved on the
 > original `main` branches (baseline `6bbe83d`), not in this application.
 > This branch uses the standalone local-first Capture → Review → Confirm
-> workflow. AI, live marketplace, payments and backend integration are not yet
-> connected. The older backend descriptions below are reference material only.
+> workflow. A private AI pilot and CPU-tested authenticated merchant gateway now
+> exist; production mobile identity, live marketplace and payments remain unconnected.
+> The older backend descriptions below are reference material only.
 
 ---
 
@@ -33,10 +34,19 @@ tests pass (15 new + 6 legacy). The router deliberately requires authenticated
 dependencies and is not exposed in the legacy server. Live ONDC, trusted
 identity/receipt wiring, production storage and seller screens remain gates.
 
+**31 Dec secure integration progress:** [Merchant gateway](../beckn_backend/listing_gateway.md)
+connects independently enrolled JWT identities to private AI intake, seller
+review, exact receipt and studio-media staging. The cross-repository CPU flow
+passes with synthetic seller credentials and injected visual observations.
+No external identity provider is provisioned, no real tokens are minted, no
+live partner is connected. Production mobile login and provider selection
+remain open.
+
 Each milestone must include reproducible checks and assumptions reviewed against
 actual source, not only the original design. GPU inference quality, camera device
 behavior, seller acceptance and real network transactions are separate release
-gates. No APK build or push is needed for a CPU sprint.
+gates. Tested milestones may be pushed to the authorized feature branch; APK builds
+require an explicit request.
 
 ## Completed (original application reference)
 

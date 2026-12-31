@@ -1,0 +1,195 @@
+"""Signed bearer and isolated-host tests using only synthetic enrollments."""
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import jwt
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
+from app.commerce import CommerceStore
+from app.listing_gateway import ListingGateway
+from app.merchant_host import create_merchant_app
+from app.merchant_identity import AccessKey, Enrollment, MerchantIdentity
+
+
+class MerchantHostTests(unittest.TestCase):
+    def setUp(self):
+        self.issuer = "https://idp.example.test"
+        self.audience = "https://merchant.example.test"
+        self.signer = Ed25519PrivateKey.generate()
+        self.identity = MerchantIdentity(
+            self.issuer,
+            self.audience,
+            {"test": AccessKey("EdDSA", self.signer.public_key())},
+            [
+                Enrollment("subject-A", "mobile", "seller", "s1"),
+                Enrollment("subject-B", "mobile", "seller", "s2"),
+                Enrollment("partner-subject", "partner-client", "partner", "p1"),
+            ],
+        )
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = CommerceStore(
+            Path(self.tmp.name) / "commerce.sqlite", {"s1": "p1", "s2": "p2"}
+        )
+
+        def never_call(_request):
+            self.fail("Unexpected outbound request")
+
+        self.gateway = ListingGateway(
+            "https://ai.example.test",
+            Ed25519PrivateKey.generate(),
+            "test-ai",
+            transport=httpx.MockTransport(never_call),
+        )
+        self.client = TestClient(
+            create_merchant_app(self.store, self.identity, self.gateway)
+        )
+        self.addCleanup(self.client.close)
+        self.addCleanup(self.gateway.close)
+
+    def token(self, *, header=None, key=None, **claims):
+        now = int(time.time())
+        data = {
+            "iss": self.issuer,
+            "aud": self.audience,
+            "sub": "subject-A",
+            "client_id": "mobile",
+            "jti": str(uuid4()),
+            "iat": now,
+            "exp": now + 120,
+            "scope": "seller:commerce",
+        }
+        data.update(claims)
+        return jwt.encode(
+            data,
+            key or self.signer,
+            algorithm="EdDSA",
+            headers=header or {"typ": "at+jwt", "kid": "test"},
+        )
+
+    def read(self, path="/api/v2/commerce/me", token=None):
+        return self.client.get(
+            path, headers={"Authorization": "Bearer " + (token or self.token())}
+        )
+
+    def test_authenticated_owner_not_client_claim(self):
+        self.assertEqual(self.read().json(), {"seller_id": "s1"})
+        self.assertEqual(
+            self.read(token=self.token(sub="subject-B", seller_id="s1")).json(),
+            {"seller_id": "s2"},
+        )
+        self.assertEqual(self.read("/api/v2/commerce/catalogue").json(), [])
+        self.assertEqual(self.client.get("/api/v2/commerce/me").status_code, 401)
+        self.assertEqual(
+            self.client.get(
+                "/api/v2/commerce/me", headers={"X-API-Key": "pilot"}
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/v2/commerce/me",
+                headers={
+                    "Authorization": "Bearer " + self.token(),
+                    "X-Seller-Id": "s2",
+                },
+            ).status_code,
+            401,
+        )
+
+    def test_wrong_issuer_audience_expiry_role_and_signature(self):
+        cases = [
+            self.token(iss="https://wrong.test"),
+            self.token(aud="wrong"),
+            self.token(exp=int(time.time()) - 30),
+            self.token(exp=int(time.time()) + 2000),
+            self.token(sub="stranger"),
+            self.token(client_id="other"),
+            self.token(scope="partner:commerce"),
+            self.token(header={"typ": "JWT", "kid": "test"}),
+            self.token(header={"typ": "at+jwt", "kid": "unknown"}),
+            self.token(key=Ed25519PrivateKey.generate()),
+            self.token(
+                header={"typ": "at+jwt", "kid": "test", "jku": "https://untrusted.test"}
+            ),
+        ]
+        for token in cases:
+            with self.subTest(token_case=cases.index(token)):
+                self.assertEqual(self.read(token=token).status_code, 401)
+
+    def test_partner_is_not_seller_and_cannot_cross_partner_assignment(self):
+        partner = self.token(
+            sub="partner-subject", client_id="partner-client", scope="partner:commerce"
+        )
+        self.assertEqual(self.read(token=partner).status_code, 401)
+        self.assertEqual(
+            self.read(
+                "/api/v2/commerce/partners/s1/events", token=self.token()
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.read("/api/v2/commerce/partners/s1/events", token=partner).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.read("/api/v2/commerce/partners/s2/events", token=partner).status_code,
+            404,
+        )
+
+    def test_intake_rejects_unverified_and_unbounded_input_before_upstream(self):
+        path = "/api/v2/listing-sessions"
+        self.assertEqual(
+            self.client.post(path, data={"session_id": str(uuid4())}).status_code, 401
+        )
+        headers = {"Authorization": "Bearer " + self.token()}
+        r = self.client.post(
+            path,
+            headers=headers,
+            data={"session_id": str(uuid4()), "seller_id": "s2"},
+            files={"photos": ("example.png", b"fixture", "image/png")},
+        )
+        self.assertEqual(r.status_code, 422)
+        r = self.client.post(
+            path,
+            headers=headers,
+            data={"session_id": str(uuid4())},
+            files={"photos": ("bad.exe", b"fixture", "application/octet-stream")},
+        )
+        self.assertEqual(r.status_code, 422)
+        r = self.client.post(
+            "/api/v2/commerce/catalogue/import", headers=headers, content=b"x" * 140000
+        )
+        self.assertEqual(r.status_code, 413)
+
+        def chunks():
+            yield b"x" * 70000
+            yield b"x" * 70000
+
+        r = self.client.post(
+            "/api/v2/commerce/catalogue/import",
+            headers={**headers, "Content-Type": "application/json"},
+            content=chunks(),
+        )
+        self.assertEqual(r.status_code, 413)
+
+    def test_legacy_routes_not_mounted(self):
+        for path in (
+            "/docs",
+            "/openapi.json",
+            "/storage/products/a/original/a.jpg",
+            "/api/v1/bpp/listings",
+            "/beckn/search",
+        ):
+            self.assertEqual(self.read(path).status_code, 404)
+        self.assertEqual(self.client.get("/health").json(), {"status": "alive"})
+
+
+if __name__ == "__main__":
+    unittest.main()

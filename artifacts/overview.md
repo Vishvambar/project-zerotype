@@ -3,8 +3,9 @@
 > **Frontend V2 branch:** The original guided listing UI is preserved on the
 > original `main` branches (baseline `6bbe83d`), not in this application.
 > This branch uses the standalone local-first Capture → Story → Review → Confirm
-> workflow. AI, live marketplace, payments and backend integration are not yet
-> connected. The older backend descriptions below are reference material only.
+> workflow. A private AI pilot and CPU-tested authenticated merchant gateway now
+> exist; production mobile identity, live marketplace and payments remain unconnected.
+> The older backend descriptions below are reference material only.
 
 **BazaarSetu** (बाज़ारसेतु) is a voice-first, zero-typing mobile cataloging application that helps Indian artisans, weavers, and local sellers create ONDC-ready product listings using only their phone camera, spoken descriptions, and tactile touch controls.
 
