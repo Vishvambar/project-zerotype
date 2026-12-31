@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 from app.commerce import CommerceError
+from app.intake_authorization import NOTICE_VERSION, IntakeAuthorization
 from app.listing_gateway import ListingGateway
 from app.routes.commerce_routes import SellerIdentity
 
@@ -52,7 +53,9 @@ def _call(fn, *args):
         raise HTTPException(exc.status, exc.code) from exc
 
 
-def listing_router(gateway: ListingGateway, seller_auth) -> APIRouter:
+def listing_router(
+    gateway: ListingGateway, seller_auth, audit: IntakeAuthorization
+) -> APIRouter:
     """Expose only typed seller-scoped listing operations on the public gateway."""
     router = APIRouter(prefix="/api/v2/listing-sessions", tags=["Artisan listing"])
     seller_dependency = Depends(seller_auth)
@@ -66,15 +69,19 @@ def listing_router(gateway: ListingGateway, seller_auth) -> APIRouter:
             .startswith("multipart/form-data;")
         ):
             raise HTTPException(415, "MULTIPART_REQUIRED")
-        async with request.form(max_files=4, max_fields=3, max_part_size=8192) as form:
+        async with request.form(max_files=4, max_fields=4, max_part_size=8192) as form:
             if not set(form.keys()) <= {
                 "session_id",
                 "story_text",
                 "language",
                 "photos",
                 "voice",
+                "intake_notice",
             }:
                 raise HTTPException(422, "UNKNOWN_INTAKE_FIELD")
+            notice = form.getlist("intake_notice")
+            if notice != [NOTICE_VERSION]:
+                raise HTTPException(422, "INTAKE_NOTICE_REQUIRED")
             session = form.getlist("session_id")
             story = form.getlist("story_text")
             language = form.getlist("language")
@@ -114,6 +121,17 @@ def listing_router(gateway: ListingGateway, seller_auth) -> APIRouter:
                             (field + suffix, upload.file, "application/octet-stream"),
                         )
                     )
+            await run_in_threadpool(
+                _call,
+                audit.record,
+                owner.seller_id,
+                session[0],
+                NOTICE_VERSION,
+                language[0] if language else "en",
+                len(photos),
+                bool(story and story[0]),
+                bool(voice),
+            )
             return await run_in_threadpool(
                 _call,
                 gateway.create_session,

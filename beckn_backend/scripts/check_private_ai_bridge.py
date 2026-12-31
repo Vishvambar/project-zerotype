@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import sqlite3
 import sys
 import tempfile
 import time
@@ -106,12 +107,23 @@ class CrossRepositoryCheck(DelegationTests):
                     r = client.post(
                         listing,
                         headers=auth(),
-                        data={"session_id": sid, "language": "en"},
+                        data={
+                            "session_id": sid,
+                            "language": "en",
+                            "intake_notice": "artisan-intake-v1",
+                        },
                         files=[
                             ("photos", (photo.name, photo.read_bytes(), "image/png"))
                         ],
                     )
                     self.assertEqual(r.status_code, 202, r.text)
+                    with sqlite3.connect(db.path + ".intake-audit.sqlite") as audit_db:
+                        audit = audit_db.execute(
+                            "SELECT seller_id,session_id,notice_version,photo_count,includes_voice FROM intake_authorizations"
+                        ).fetchall()
+                    self.assertEqual(
+                        audit, [("seller_A", sid, "artisan-intake-v1", 1, 0)]
+                    )
                     for _ in range(400):
                         r = client.get(f"{listing}/{sid}", headers=auth())
                         self.assertEqual(r.status_code, 200, r.text)

@@ -359,6 +359,43 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
     }
     // Explicit opt-in before a single byte of original media is sent.
     ListingSessionApi? api = widget.connectedApi;
+    bool intakeConfirmed = false;
+    if (api?.isMerchant == true) {
+      final allowed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: Text(
+            t(
+              'Send to AI for review?',
+              'जाँच के लिए AI को भेजें?',
+              'तपासणीसाठी AI कडे पाठवायचे?',
+            ),
+          ),
+          content: Text(
+            t(
+              'Your product photos, written story and any recording will go to the secure listing service to prepare your product details and image. The voice recording may be processed by its transcription provider. Avoid faces, addresses and personal documents. Nothing is published until you approve and request publishing. You can cancel and keep your draft on this device.',
+              'उत्पाद की तस्वीरें, आपकी लिखी बात और रिकॉर्डिंग उत्पाद की जानकारी और फोटो तैयार करने के लिए सुरक्षित सूची सेवा को भेजी जाएँगी। आवाज़ लिप्यंतरण प्रदाता द्वारा संसाधित हो सकती है। चेहरे, पते और निजी दस्तावेज़ न भेजें। आपकी पुष्टि और प्रकाशन अनुरोध के बिना कुछ प्रकाशित नहीं होगा। आप रद्द करके ड्राफ्ट इस डिवाइस पर रख सकते हैं।',
+              'उत्पादनाचे फोटो, तुमची लिखित कथा आणि ध्वनिमुद्रण उत्पादनाची माहिती व फोटो तयार करण्यासाठी सुरक्षित नोंदणी सेवेकडे पाठवले जातील. आवाजासाठी लिप्यंतरण सेवा वापरली जाऊ शकते. चेहरे, पत्ते व वैयक्तिक कागदपत्रे पाठवू नका. तुमची पुष्टी व प्रसिद्धीची विनंती केल्याशिवाय काहीही प्रसिद्ध होणार नाही. रद्द करून मसुदा या डिव्हाइसवर ठेवू शकता.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(
+                t('Keep draft here', 'ड्राफ्ट यहीं रखें', 'मसुदा इथे ठेवा'),
+              ),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(t('Send to AI', 'AI को भेजें', 'AI कडे पाठवा')),
+            ),
+          ],
+        ),
+      );
+      if (allowed != true || !mounted) return;
+      intakeConfirmed = true;
+    }
     if (api == null) {
       final controller = TextEditingController();
       final key = await showDialog<String>(
@@ -459,6 +496,7 @@ class _QuickListingScreenState extends State<QuickListingScreen> {
           draft: draft,
           store: widget.store,
           copy: copy,
+          intakeConfirmed: intakeConfirmed,
         ),
       ),
     );

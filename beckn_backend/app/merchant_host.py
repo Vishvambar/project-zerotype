@@ -7,10 +7,12 @@ provisions credentials nor starts a live service on import.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import Depends, FastAPI
 
 from app.commerce import CommerceStore
+from app.intake_authorization import IntakeAuthorization
 from app.listing_gateway import ListingGateway
 from app.merchant_identity import MerchantIdentity
 from app.request_limits import BoundedRequestBody
@@ -58,7 +60,13 @@ def create_merchant_app(
     )
 
     app.add_middleware(BoundedRequestBody)
-    app.include_router(listing_router(gateway, identity.seller))
+    app.include_router(
+        listing_router(
+            gateway,
+            identity.seller,
+            IntakeAuthorization(Path(store.path + ".intake-audit.sqlite")),
+        )
+    )
 
     @app.get("/health")
     def health():

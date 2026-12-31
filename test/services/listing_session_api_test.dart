@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:project_zerotype/services/listing_endpoint.dart';
+import 'package:project_zerotype/services/commerce_api.dart';
 import 'package:project_zerotype/views/quick_listing/listing_draft.dart';
 import 'package:project_zerotype/views/quick_listing/listing_session_api.dart';
 
@@ -136,6 +137,46 @@ void main() {
       expect(requests.first.url.path, '/api/v2/listing-sessions/test-session');
     },
   );
+
+  test('merchant upload requires explicit notice acknowledgment', () async {
+    final temp = await Directory.systemTemp.createTemp('bz-intake-test-');
+    addTearDown(() => temp.delete(recursive: true));
+    final file = await File('${temp.path}/original.png')
+        .writeAsBytes([1, 2, 3, 4]);
+    const sid = 'e5a71103-2095-4d09-b90a-c5ba5c88fc8f';
+    final draft = ListingDraft()
+      ..connectedSessionId = sid
+      ..photos.add(
+        ListingPhoto(id: 'photo', thumbnail: 'AA==', originalPath: file.path),
+      );
+    var posts = 0;
+    final api = ListingSessionApi.authenticated(
+      'https://merchant.example',
+      sellerScope: 's1',
+      credentialProvider: () async => const CommerceCredential('s1', 'fixture'),
+      client: MockClient((request) async {
+        if (request.method == 'GET') return http.Response('', 404);
+        posts++;
+        expect(
+          utf8.decode(request.bodyBytes, allowMalformed: true),
+          contains(merchantIntakeNotice),
+        );
+        expect(request.bodyBytes, containsAllInOrder([1, 2, 3, 4]));
+        return http.Response(
+          jsonEncode({'session_id': sid, 'revision': 0, 'status': 'QUEUED'}),
+          202,
+        );
+      }),
+    );
+    addTearDown(api.close);
+    await expectLater(
+      api.startOrResume(draft, 'en'),
+      throwsA(isA<ListingSessionException>()),
+    );
+    expect(posts, 0);
+    await api.startOrResume(draft, 'en', intakeConfirmed: true);
+    expect(posts, 1);
+  });
 
   test(
     'answer and approval requests include expected server revision',

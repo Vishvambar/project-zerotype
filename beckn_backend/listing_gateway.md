@@ -69,3 +69,11 @@ prepared preview, plus commerce seller/partner routes and /api/v2/commerce/me.
 Ingress has bounded total JSON and multipart body sizes plus per-file limits.
 No legacy routes, public storage, API docs or live ONDC network adapter are
 mounted. This is CPU-tested code, not evidence of deployed infrastructure.
+
+Intake requires explicit versioned acknowledgment `intake_notice=artisan-intake-v1`
+in the merchant multi-part POST. The operator-managed audit database is created
+alongside the dedicated commerce database as `<database_file>.intake-audit.sqlite`.
+It records authenticated authorization attempts before sending original media;
+protect it with the same access control and retention policy as merchant records.
+This is not a privacy-compliance certification. The signed-in app handles the
+notice in each language; the pilot (not for real seller data) remains separate.

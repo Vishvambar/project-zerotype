@@ -22,11 +22,13 @@ class ConnectedListingScreen extends StatefulWidget {
     required this.draft,
     required this.store,
     required this.copy,
+    this.intakeConfirmed = false,
   });
   final ListingSessionApi api;
   final ListingDraft draft;
   final ListingStore store;
   final QuickCopy copy;
+  final bool intakeConfirmed;
 
   @override
   State<ConnectedListingScreen> createState() => _ConnectedListingScreenState();
@@ -51,7 +53,13 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
   void initState() {
     super.initState();
     unawaited(
-      _run(() => widget.api.startOrResume(widget.draft, widget.copy.language)),
+      _run(
+        () => widget.api.startOrResume(
+          widget.draft,
+          widget.copy.language,
+          intakeConfirmed: widget.intakeConfirmed,
+        ),
+      ),
     );
   }
 
@@ -631,6 +639,7 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
                                 () => widget.api.startOrResume(
                                   widget.draft,
                                   widget.copy.language,
+                                  intakeConfirmed: widget.intakeConfirmed,
                                 ),
                               ),
                         child: Text(

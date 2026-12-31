@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:project_zerotype/controllers/language_controller.dart';
+import 'package:project_zerotype/services/commerce_api.dart';
 import 'package:project_zerotype/views/quick_listing/quick_listing_home.dart';
 import 'package:project_zerotype/views/quick_listing/approved_product_screen.dart';
 import 'package:http/http.dart' as http;
@@ -30,6 +31,64 @@ class _FailFirstReceiptStore extends ListingStore {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'merchant intake cancel sends nothing, confirmation permits resume',
+    (tester) async {
+      const id = 'e5a71103-2095-4d09-b90a-c5ba5c88fc8f';
+      final draft = ListingDraft()
+        ..connectedSessionId = id
+        ..photos.add(
+          ListingPhoto(
+            id: 'photo',
+            thumbnail: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+          ),
+        );
+      var count = 0;
+      final api = ListingSessionApi.authenticated(
+        'https://merchant.example',
+        sellerScope: 's1',
+        credentialProvider: () async =>
+            const CommerceCredential('s1', 'fixture'),
+        client: MockClient((request) async {
+          count++;
+          expect(request.method, 'GET');
+          return http.Response(
+            jsonEncode({
+              'session_id': id,
+              'revision': 0,
+              'status': 'ACTION_REQUIRED',
+              'stage': 'photo_retake',
+              'warnings': ['Try a new photograph'],
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(api.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickListingScreen(
+            draft: draft,
+            store: ListingStore(),
+            copy: const QuickCopy('en'),
+            connectedApi: api,
+          ),
+        ),
+      );
+      await tester.tap(find.text('Resume AI listing'));
+      await tester.pumpAndSettle();
+      expect(find.text('Send to AI for review?'), findsOneWidget);
+      await tester.tap(find.text('Keep draft here'));
+      await tester.pumpAndSettle();
+      expect(count, 0);
+      await tester.tap(find.text('Resume AI listing'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Send to AI'));
+      await tester.pumpAndSettle();
+      expect(count, 1);
+    },
+  );
 
   testWidgets(
     'private connected review requires explicit identity, pricing and approval',

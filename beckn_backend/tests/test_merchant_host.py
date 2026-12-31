@@ -159,10 +159,17 @@ class MerchantHostTests(unittest.TestCase):
         r = self.client.post(
             path,
             headers=headers,
-            data={"session_id": str(uuid4())},
+            data={"session_id": str(uuid4()), "intake_notice": "artisan-intake-v1"},
             files={"photos": ("bad.exe", b"fixture", "application/octet-stream")},
         )
         self.assertEqual(r.status_code, 422)
+        r = self.client.post(
+            path,
+            headers=headers,
+            data={"session_id": str(uuid4())},
+            files={"photos": ("example.png", b"fixture", "image/png")},
+        )
+        self.assertEqual(r.json()["detail"], "INTAKE_NOTICE_REQUIRED")
         r = self.client.post(
             "/api/v2/commerce/catalogue/import", headers=headers, content=b"x" * 140000
         )

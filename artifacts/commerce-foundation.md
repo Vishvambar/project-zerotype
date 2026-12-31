@@ -175,3 +175,16 @@ and hides drafts and test-endpoint controls. No provider is provisioned and
 main.dart still starts the local/pilot app. Namespace isolation is not
 device encryption; real shared-device authentication, secure storage, recovery
 and seller consent remain release gates.
+
+## Versioned intake acknowledgment
+The merchant-only workflow shows a localized affirmative upload notice before
+transmitting original photos/story/optional voice. Decline retains the local
+draft and makes no network request. A new upload requires the matching
+`artisan-intake-v1` field. The gateway persists a minimal tenant-bound,
+versioned authorization-attempt record before forwarding; an unavailable
+audit store stops the upload. The ledger has no story, audio, image, phone,
+token or IP data. A recorded attempt is not proof that processing succeeded
+or legally sufficient consent. Withdrawal/cancellation, data erasure,
+operator privacy contact, processor agreements and retention implementation
+remain separate launch requirements. No real media or credentials are collected
+by these tests.

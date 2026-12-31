@@ -8,6 +8,7 @@ import '../../services/commerce_api.dart';
 import 'listing_draft.dart';
 
 const listingApiEndpoint = defaultListingEndpoint;
+const merchantIntakeNotice = "artisan-intake-v1";
 
 class ListingSessionException implements Exception {
   const ListingSessionException(this.status, this.message);
@@ -202,13 +203,20 @@ class ListingSessionApi {
   /// original native file bytes; never replace originals with thumbnails.
   Future<Map<String, dynamic>> startOrResume(
     ListingDraft draft,
-    String language,
-  ) async {
+    String language, {
+    bool intakeConfirmed = false,
+  }) async {
     final id = draft.connectedSessionId!;
     try {
       return await get(id);
     } on ListingSessionException catch (error) {
       if (error.status != 404) rethrow;
+    }
+    if (isMerchant && !intakeConfirmed) {
+      throw const ListingSessionException(
+        422,
+        "Confirm the AI upload notice first.",
+      );
     }
     if (draft.photos.isEmpty ||
         draft.photos.any((p) => p.originalPath == null)) {
@@ -221,6 +229,7 @@ class ListingSessionApi {
         'session_id': id,
         'story_text': draft.artisanDescription,
         'language': language,
+        if (isMerchant) 'intake_notice': merchantIntakeNotice,
       });
     for (final photo in draft.photos) {
       request.files.add(
