@@ -1,0 +1,19 @@
+# Merchant service only. No legacy main:app, model weights or uploaded evidence.
+# Official multiarchitecture digest resolved from registry-1.docker.io for
+# python:3.12-slim on 2026-12-31. Build for linux/amd64 to match wheel lock.
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /app
+COPY requirements-merchant.lock /app/requirements-merchant.lock
+RUN python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-merchant.lock \
+    && python -m pip check \
+    && groupadd --gid 10001 merchant \
+    && useradd --uid 10001 --gid 10001 --no-create-home --system merchant \
+    && install -d -m 0700 -o 10001 -g 10001 /var/lib/baazarsetu /run/merchant
+COPY app /app/app
+COPY scripts/merchant_recovery.py /app/scripts/merchant_recovery.py
+USER 10001:10001
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["python","-c","import http.client;c=http.client.HTTPConnection('127.0.0.1',8000,timeout=3);c.request('GET','/health');assert c.getresponse().status==200;c.close()"]
+CMD ["python","-m","uvicorn","app.merchant_config:create_app_from_config","--factory","--host","0.0.0.0","--port","8000","--workers","1","--no-access-log","--no-proxy-headers"]

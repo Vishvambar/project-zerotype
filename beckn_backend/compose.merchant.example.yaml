@@ -1,0 +1,24 @@
+# Operator-owned deployment template; not started by the repository.
+# Requires an external TLS reverse proxy and a separately secured AI worker.
+services:
+  merchant:
+    build:
+      context: .
+      dockerfile: Dockerfile.merchant
+    platform: linux/amd64
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      BAAZARSETU_MERCHANT_CONFIG_FILE: /run/merchant/config.json
+    volumes:
+      - "${BAAZARSETU_CONFIG_DIR:?operator config directory required}:/run/merchant:ro"
+      - "${BAAZARSETU_DATA_DIR:?private persistent data directory required}:/var/lib/baazarsetu:rw"
+    restart: unless-stopped
