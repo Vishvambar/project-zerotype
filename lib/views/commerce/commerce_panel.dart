@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../services/commerce_api.dart';
 import 'return_cases_screen.dart';
 import 'support_cases_screen.dart';
+import 'statement_history_screen.dart';
 import 'item_cancellation_screen.dart';
 import '../quick_listing/listing_draft.dart';
 import '../quick_listing/quick_listing_copy.dart';
@@ -741,7 +742,7 @@ class _CommercePanelState extends State<CommercePanel> {
       _title('${t('Order', 'ऑर्डर', 'ऑर्डर')} ${row['order_id'] ?? '—'}'),
       Text(status),
       Text(
-        '${t('Expected net', 'अपेक्षित शुद्ध राशि', 'अपेक्षित निव्वळ रक्कम')}: ${_money(row['expected_net_paise'])}',
+        '${t('Sum of reported lines', 'बताई मदों का कुल', 'नोंदवलेल्या रकमांची बेरीज')}: ${_money(row['expected_net_paise'])}',
       ),
       Text(
         '${t('Partner-reported payout', 'साथी द्वारा बताया भुगतान', 'भागीदाराने सांगितलेले पेमेंट')}: ${_money(row['reported_payout_paise'])}',
@@ -765,6 +766,28 @@ class _CommercePanelState extends State<CommercePanel> {
           'हा भागीदाराचा अहवाल आहे, बँकेची पुष्टी नाही.',
         ),
       ),
+      if (row['order_id'] is String)
+        OutlinedButton(
+          onPressed: _busy
+              ? null
+              : () => Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => StatementHistoryScreen(
+                      api: widget.api,
+                      copy: widget.copy,
+                      orderId: row['order_id'] as String,
+                    ),
+                  ),
+                ),
+          child: Text(
+            t(
+              'View fees and report history',
+              'शुल्क और पिछले विवरण देखें',
+              'शुल्क व मागील अहवाल पहा',
+            ),
+          ),
+        ),
     ]);
   }
 

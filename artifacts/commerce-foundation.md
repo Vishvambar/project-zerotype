@@ -322,3 +322,14 @@ partner migration contract exists. Historical order lines and quoted totals are
 never updated; an old quote after re-publication is rejected. The UI shows a
 seller-confirmed price revision distinct from original AI approval, and exact
 rupees-to-paise parsing rejects rounding, negative and nonnumeric input.
+
+### Seller statement explanation
+The connected seller sees signed integer-paise line items (gross merchandise,
+fees, tax, logistics, refunds, reversals, adjustments and credits), references,
+latest and historical report revisions, and an order-linked support action.
+The mobile client verifies owner/order, unique references, sequential history,
+sum, reported payout difference, status and whether the order changed. Malformed
+or inconsistent responses are not rendered as earnings. "Sum of reported lines"
+does not imply the partner's calculation is independently correct or the bank
+has paid. The actual commercial deductions and settlement contract remain a
+live-partner validation gate.

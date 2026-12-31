@@ -157,7 +157,106 @@ class CommerceApi {
   /// Reads are seller-scoped by server authentication, not a client-supplied ID.
   Future<List<Map<String, dynamic>>> products() => _list(['catalogue']);
   Future<List<Map<String, dynamic>>> orders() => _list(['orders']);
-  Future<List<Map<String, dynamic>>> earnings() => _list(['earnings']);
+  Future<List<Map<String, dynamic>>> earnings() async {
+    final rows = await _list(['earnings']);
+    final seen = <String>{};
+    for (final row in rows) {
+      _validateStatement(row);
+      if (!seen.add(row['order_id'] as String)) {
+        throw const CommerceApiException('INVALID_STATEMENT');
+      }
+    }
+    return rows;
+  }
+
+  /// All immutable reports for this authenticated seller and exact order.
+  Future<List<Map<String, dynamic>>> statementHistory(String orderId) async {
+    final rows = await _list(['orders', orderId, 'statements']);
+    for (var i = 0; i < rows.length; i++) {
+      final row = rows[i];
+      _validateStatement(row);
+      if (row['order_id'] != orderId || row['statement_revision'] != i + 1) {
+        throw const CommerceApiException('INVALID_STATEMENT_HISTORY');
+      }
+    }
+    return rows;
+  }
+
+  void _validateStatement(Map<String, dynamic> row) {
+    final lines = row['lines'];
+    final net = row['expected_net_paise'];
+    final payout = row['reported_payout_paise'];
+    final variance = row['variance_paise'];
+    final revision = row['statement_revision'];
+    final orderAtReport = row['order_revision_at_report'];
+    final currentOrder = row['order_revision_current'];
+    bool reference(Object? value) =>
+        value is String && value.isNotEmpty && value.length <= 128;
+    if (row['seller_id'] != sellerScope ||
+        !reference(row['order_id']) ||
+        !reference(row['statement_ref']) ||
+        row['currency'] != 'INR' ||
+        revision is! int ||
+        revision < 1 ||
+        orderAtReport is! int ||
+        orderAtReport < 1 ||
+        currentOrder is! int ||
+        currentOrder < orderAtReport ||
+        row['order_changed_since_report'] != (currentOrder != orderAtReport) ||
+        lines is! List ||
+        lines.isEmpty ||
+        lines.length > 100 ||
+        net is! int ||
+        net.abs() > 1000000000000 ||
+        (payout != null && (payout is! int || payout.abs() > 1000000000000)) ||
+        (payout == null
+            ? row['payout_ref'] != null
+            : !reference(row['payout_ref']))) {
+      throw const CommerceApiException('INVALID_STATEMENT');
+    }
+    final refs = <String>{};
+    var total = 0;
+    var merchandise = 0;
+    for (final line in lines) {
+      if (line is! Map<String, dynamic> ||
+          !reference(line['reference']) ||
+          !refs.add(line['reference'] as String) ||
+          !const {
+            'MERCHANDISE',
+            'FEE',
+            'TAX',
+            'LOGISTICS',
+            'REFUND',
+            'REVERSAL',
+            'ADJUSTMENT',
+            'CREDIT',
+          }.contains(line['kind']) ||
+          line['amount_paise'] is! int ||
+          (line['amount_paise'] as int).abs() > 1000000000000) {
+        throw const CommerceApiException('INVALID_STATEMENT');
+      }
+      if (line['kind'] == 'MERCHANDISE') {
+        merchandise++;
+        if (line['amount_paise'] <= 0) {
+          throw const CommerceApiException('INVALID_STATEMENT');
+        }
+      }
+      total += line['amount_paise'] as int;
+    }
+    final expectedStatus = payout == null
+        ? 'AWAITING_PARTNER_PAYOUT'
+        : payout == net
+        ? 'PARTNER_REPORTED_MATCH'
+        : 'PARTNER_REPORTED_MISMATCH';
+    if (merchandise != 1 ||
+        total != net ||
+        (payout == null
+            ? variance != null
+            : variance is! int || variance != (payout as int) - net) ||
+        row['status'] != expectedStatus) {
+      throw const CommerceApiException('INVALID_STATEMENT');
+    }
+  }
 
   /// Read-only reconciliation warning; no release or cancellation is requested.
   Future<Map<String, dynamic>> operations() async {
