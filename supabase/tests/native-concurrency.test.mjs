@@ -27,7 +27,7 @@ async function reserve(c,key,order,qty=1) {
 test('native PostgreSQL: eight concurrent partner reservations, stable replay and stock protection',{skip:!enabled,timeout:60000},async t=>{
  assert.ok(password,'local fixture password is required');
  const admin=await connect('postgres');
- await admin.query("DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF; IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF; END $$;");
+ await admin.query("DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF; IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF; IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN; END IF; END $$;");
  await admin.query('CREATE DATABASE '+database);
  const connections=[];
  t.after(async()=>{
@@ -36,11 +36,17 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
   try { await admin.query('DROP DATABASE '+database+' WITH (FORCE)'); } finally { await admin.end(); }
  });
  const setup=await connect(database);connections.push(setup);
- await setup.query(`CREATE SCHEMA auth; CREATE TABLE auth.users(id UUID PRIMARY KEY);
+ await setup.query(`CREATE SCHEMA storage; CREATE TABLE storage.buckets(id TEXT PRIMARY KEY,name TEXT NOT NULL,public BOOLEAN NOT NULL,file_size_limit BIGINT,allowed_mime_types TEXT[]);
+ CREATE TABLE storage.objects(id UUID DEFAULT gen_random_uuid(),bucket_id TEXT REFERENCES storage.buckets(id),name TEXT,UNIQUE(bucket_id,name));
+ ALTER TABLE storage.buckets ENABLE ROW LEVEL SECURITY; ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+ GRANT USAGE ON SCHEMA storage TO anon,authenticated; GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA storage TO anon,authenticated;
+ CREATE POLICY fixture_broad_objects ON storage.objects FOR ALL TO authenticated USING(true) WITH CHECK(true);
+ CREATE POLICY fixture_broad_buckets ON storage.buckets FOR ALL TO authenticated USING(true) WITH CHECK(true);
+ CREATE SCHEMA auth; CREATE TABLE auth.users(id UUID PRIMARY KEY);
  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
  $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
  INSERT INTO auth.users VALUES ('${S}'),('${P}');`);
- for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql']) {
+ for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql']) {
   await setup.query(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
  }
  await setup.query(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1');
@@ -99,5 +105,25 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
  const unlisted=(await workers[0].query("SELECT bzs_visibility_result('s1','pot','unlisted',$1::jsonb) AS value",[JSON.stringify({event_id:unlist.event_id,visible:false,outcome:'UNLISTED'})])).rows[0].value;
  assert.equal(unlisted.status,'UNLISTED');
  await assert.rejects(workers[0].query("SELECT bzs_partner_product('s1','pot')"),/PRODUCT_NOT_AUTHORIZED/);
+
+ // The new privileged bridge is tested against native PostgreSQL as well.
+ const session='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ await Promise.all(workers.map(async c=>{await c.query('RESET ROLE');await c.query('SET ROLE service_role');}));
+ const details={notice_version:'artisan-intake-v2-storage',language:'mr',photo_count:1,includes_story:false,includes_voice:false};
+ const admissions=await Promise.allSettled(workers.map(c=>c.query("SELECT bzs_trusted_intake_admit($1::uuid,$2,'create',$3::jsonb) AS value",[S,session,JSON.stringify(details)])));
+ assert.equal(admissions.filter(x=>x.status==='fulfilled').length,4);
+ for(const failed of admissions.filter(x=>x.status==='rejected'))assert.match(failed.reason.message,/AI_ADMISSION_LIMIT/);
+ const receipt={catalog_id:'native-new',seller_id:'s1',source_session_id:session,session_revision:4,draft_version:3,status:'LOCAL_LISTING_SAVED',external_marketplace_status:'NOT_SUBMITTED',product_name:'Fixture',description_en:'Fixture',category:'Pottery',domain_code:'ONDC:RET16',final_price_inr:100.50,stock_count:3,studio_image_url:'/private/fixture.png',studio_sha256:'a'.repeat(64)};
+ const imported=(await workers[0].query("SELECT bzs_trusted_receipt_import($1::uuid,$2,4,'trusted-import',$3) AS value",[S,session,JSON.stringify(receipt)])).rows[0].value;
+ assert.equal(imported.unit_price_paise,10050);
+ const plan=(await workers[0].query("SELECT bzs_trusted_media_plan($1::uuid,'native-new',1,'media') AS value",[S])).rows[0].value;
+ await setup.query("INSERT INTO storage.objects(bucket_id,name) VALUES('bzs-prepared',$1)",[plan.object_key]);
+ const prepared=(await workers[0].query("SELECT bzs_trusted_media_finalize($1::uuid,'native-new',1,'media',$2::uuid,$3,'image/png',40,32,'decoded-no-private-metadata-v1') AS value",[S,plan.journal_id,'a'.repeat(64)])).rows[0].value;
+ assert.equal(prepared.prepared_asset.sha256,'a'.repeat(64));
+ const intent=(await seller.query("SELECT bzs_visibility_request('native-new','publish','{\"expected_revision\":2,\"visible\":true}'::jsonb) AS value")).rows[0].value;
+ assert.equal(intent.product.status,'SUBMISSION_PENDING');
+ const served=(await workers[0].query("SELECT bzs_trusted_partner_asset($1::uuid,'s1',$2) AS value",[P,prepared.prepared_asset.asset_id])).rows[0].value;
+ assert.equal(served.object_key,plan.object_key);
+ await assert.rejects(seller.query("SELECT bzs_trusted_media_plan($1::uuid,'native-new',1,'attack')",[S]),/permission denied/);
 
 });

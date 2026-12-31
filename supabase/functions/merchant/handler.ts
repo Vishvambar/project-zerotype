@@ -1,5 +1,7 @@
 // Supabase-only staging HTTP adapter. No service role key is needed for these
 // seller/partner RPCs. Verified user JWT is forwarded unchanged to PostgREST.
+import { BridgeFault } from "./ai_gateway.ts";
+import type { MerchantBridge } from "./merchant_bridge.ts";
 type JsonObject = Record<string, unknown>;
 type Rpc = { name: string; args: JsonObject; itemsOnly?: boolean };
 type Config = { url: string; publishableKey: string };
@@ -178,7 +180,7 @@ async function route(request: Request): Promise<Rpc> {
   throw new InputError(501,"NOT_PORTED");
 }
 /** Use the operator's exact HTTPS project origin; no client-selected hosts or service keys. */
-export function createMerchantHandler(config: Config, transport: typeof fetch = fetch) {
+export function createMerchantHandler(config: Config, transport: typeof fetch = fetch, bridge?: MerchantBridge) {
   const base=new URL(config.url);
   if (base.protocol!=="https:" || base.username || base.password || base.pathname!=="/" || base.search || base.hash ||
       !config.publishableKey || config.publishableKey.startsWith("sb_secret_"))
@@ -192,7 +194,7 @@ export function createMerchantHandler(config: Config, transport: typeof fetch = 
   }
   return async(request:Request):Promise<Response> => {
     const auth=request.headers.get("Authorization")??"";
-    if (!AUTH.test(auth) || request.headers.has("X-Seller-Id") || request.headers.has("X-API-Key"))
+    if (!AUTH.test(auth) || /^Bearer sb_(?:secret|publishable)_/i.test(auth) || request.headers.has("X-Seller-Id") || request.headers.has("X-API-Key"))
       return json({detail:"SELLER_AUTH_REQUIRED"},401);
     try {
       // Explicit server-side Auth verification before forwarding to PostgREST: no
@@ -201,7 +203,8 @@ export function createMerchantHandler(config: Config, transport: typeof fetch = 
       const verified=await transport(new URL("/auth/v1/user",base),{headers:upstreamHeaders,redirect:"error",signal:AbortSignal.timeout(8000)});
       if (!verified.ok) return json({detail:verified.status===401||verified.status===403?"SELLER_AUTH_REQUIRED":"AUTH_UNAVAILABLE"},verified.status===401||verified.status===403?401:503);
       const user=JSON.parse(await boundedText(verified.body,MAX_RESPONSE));
-      if (!user || typeof user.id!=="string" || !/^[0-9a-f-]{36}$/i.test(user.id)) return json({detail:"SELLER_AUTH_REQUIRED"},401);
+      if (!user || user.role!=="authenticated" || typeof user.id!=="string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(user.id)) return json({detail:"SELLER_AUTH_REQUIRED"},401);
+      if(bridge?.matches(request)) return await bridge.handle(request,{userId:user.id,authorization:auth});
       const rpc=await route(request);
       const result=await transport(new URL("/rest/v1/rpc/"+rpc.name,base),{
         method:"POST",headers:{...upstreamHeaders,"Content-Type":"application/json"},body:JSON.stringify(rpc.args),redirect:"error",signal:AbortSignal.timeout(12000),
@@ -212,6 +215,11 @@ export function createMerchantHandler(config: Config, transport: typeof fetch = 
       if (safe) return json({detail:safe},ERRORS[safe]);
       return json({detail:result.status===401?"SELLER_AUTH_REQUIRED":"COMMERCE_UNAVAILABLE"},result.status===401?401:503);
     } catch (error) {
+      if(error instanceof BridgeFault){
+        const result=json({detail:error.code},error.status);
+        if(error.status===429)result.headers.set("Retry-After","60");
+        return result;
+      }
       if (error instanceof InputError) return json({detail:error.code},error.status);
       return json({detail:"COMMERCE_UNAVAILABLE"},503);
     }

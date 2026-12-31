@@ -12,12 +12,18 @@ const UNKNOWN = '33333333-3333-4333-8333-333333333333';
 /** Simulate the hosted Auth schema and request claim boundary, not a real auth server. */
 async function fixture() {
   const db = new PGlite();
-  await db.exec(`CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;
-  CREATE SCHEMA auth; CREATE TABLE auth.users(id UUID PRIMARY KEY);
+  await db.exec(`CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;
+  CREATE SCHEMA storage; CREATE TABLE storage.buckets(id TEXT PRIMARY KEY,name TEXT NOT NULL,public BOOLEAN NOT NULL,file_size_limit BIGINT,allowed_mime_types TEXT[]);
+ CREATE TABLE storage.objects(id UUID DEFAULT gen_random_uuid(),bucket_id TEXT REFERENCES storage.buckets(id),name TEXT,UNIQUE(bucket_id,name));
+ ALTER TABLE storage.buckets ENABLE ROW LEVEL SECURITY; ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+ GRANT USAGE ON SCHEMA storage TO anon,authenticated; GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA storage TO anon,authenticated;
+ CREATE POLICY fixture_broad_objects ON storage.objects FOR ALL TO authenticated USING(true) WITH CHECK(true);
+ CREATE POLICY fixture_broad_buckets ON storage.buckets FOR ALL TO authenticated USING(true) WITH CHECK(true);
+ CREATE SCHEMA auth; CREATE TABLE auth.users(id UUID PRIMARY KEY);
   CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
     $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
   INSERT INTO auth.users VALUES ('${S1}'),('${S2}'),('${UNKNOWN}'),('${P1}'),('${P2}');`);
-  for (const f of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql']) {
+  for (const f of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql']) {
     await db.exec(await readFile(new URL('../migrations/'+f,import.meta.url),'utf8'));
   }
   await db.exec(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1'),('s2','p2');
@@ -332,7 +338,7 @@ test('publication intent needs exact prepared bytes; ACCEPTED is not VISIBLE; un
  await db.exec('RESET ROLE');
  const bytes=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAL0lEQVR4nO3NAQ0AAAQAMMTRW08xbPYXeE53XKiTVSwWi8VisVgsFovFYrFY/DReapQBSSK965AAAAAASUVORK5CYII=','base64'));
  // Operator-seeded actual synthetic PNG, not a live private AI receipt import.
- await db.query("INSERT INTO bzs_private.commerce_assets VALUES ('s1','pot','asset1',encode(sha256($1::bytea),'hex'),'image/png',40,40,$1::bytea,'hash1')",[bytes]);
+ await db.query("INSERT INTO bzs_private.commerce_assets(seller_id,catalog_id,asset_id,sha256,mime_type,width,height,data,receipt_hash) VALUES ('s1','pot','asset1',encode(sha256($1::bytea),'hex'),'image/png',40,40,$1::bytea,'hash1')",[bytes]);
  await login(db,S1);
  await assert.rejects(visibility(db,'missing-ref',{expected_revision:1,visible:true}),/PREPARED_MEDIA_REQUIRED/);
  await db.exec('RESET ROLE');
@@ -459,4 +465,126 @@ test('reconciliation exposes stale/mismatched state without releasing stock; ten
  assert.equal((await value(db,"SELECT bzs_get_product('pot') AS value")).reserved,1);
  await login(db,P1);assert.equal((await value(db,"SELECT bzs_partner_operations('s1') AS value")).reservation_mismatch_count,1);
  await login(db,S2);assert.equal((await value(db,'SELECT bzs_operations() AS value')).requires_attention,false);
+});
+
+const AI_SESSION='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+async function importReceipt(db,key,body,user=S1,rev=4,session=AI_SESSION){
+ return value(db,'SELECT bzs_trusted_receipt_import($1::uuid,$2,$3,$4,$5) AS value',[user,session,rev,key,JSON.stringify(body)]);
+}
+const sourceReceipt={
+ catalog_id:'new-pot',seller_id:'s1',source_session_id:AI_SESSION,session_revision:4,draft_version:3,status:'LOCAL_LISTING_SAVED',
+ external_marketplace_status:'NOT_SUBMITTED',product_name:'Clay pot',description_en:'Handmade clay pot',category:'Pottery',domain_code:'ONDC:RET16',
+ final_price_inr:100.50,stock_count:3,studio_image_url:'/private/source.png',studio_sha256:'a'.repeat(64),materials:['Clay'],private_story:'do not persist arbitrary provider payload'
+};
+test('trusted receipt import uses Auth actor, exact response hash and safe projection; phone cannot invoke privileged RPC',async t=>{
+ const db=await fixture();t.after(()=>db.close());await login(db,S1);
+ await assert.rejects(importReceipt(db,'import',sourceReceipt),/permission denied/);
+ await db.exec('RESET ROLE; SET ROLE service_role');
+ await assert.rejects(importReceipt(db,'wrong-owner',sourceReceipt,S2),/RECEIPT_NOT_AUTHORIZED/);
+ await assert.rejects(importReceipt(db,'wrong-revision',sourceReceipt,S1,5),/RECEIPT_REVISION_MISMATCH/);
+ await assert.rejects(importReceipt(db,'wrong-scope',{...sourceReceipt,source_session_id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'}),/RECEIPT_NOT_AUTHORIZED/);
+ await assert.rejects(importReceipt(db,'bad-price',{...sourceReceipt,final_price_inr:100.501}),/INVALID_APPROVED_RECEIPT/);
+ await assert.rejects(importReceipt(db,'bad-stock',{...sourceReceipt,stock_count:0}),/INVALID_APPROVED_RECEIPT/);
+ await assert.rejects(importReceipt(db,'bad-proof',{...sourceReceipt,studio_sha256:null}),/INVALID_APPROVED_RECEIPT/);
+ const imported=await importReceipt(db,'import',sourceReceipt);
+ assert.equal(imported.unit_price_paise,10050);assert.equal(imported.on_hand,3);assert.equal(imported.status,'LOCAL_APPROVED');assert.equal(imported.receipt_hash_version,'raw-json-sha256-v1');
+ assert.equal(imported.private_story,undefined);
+ assert.deepEqual(await importReceipt(db,'import',sourceReceipt),imported);
+ await assert.rejects(importReceipt(db,'import',{...sourceReceipt,description_en:'changed'}),/IDEMPOTENCY_CONFLICT/);
+ await login(db,S1);
+ const changed=await command(db,'stock-after-import','stock',{expected_revision:1,on_hand:2},'new-pot');
+ assert.equal(changed.on_hand,2);
+ await db.exec('RESET ROLE; SET ROLE service_role');
+ const same=await importReceipt(db,'import-new-intent',sourceReceipt);
+ assert.equal(same.on_hand,2);assert.equal(same.receipt_hash,imported.receipt_hash);
+ await assert.rejects(importReceipt(db,'changed-receipt',{...sourceReceipt,description_en:'changed'}),/RECEIPT_ALREADY_IMPORTED_EDIT_REQUIRED/);
+ await db.exec('RESET ROLE');
+ const saved=await value(db,"SELECT receipt_json::jsonb AS value FROM bzs_private.commerce_products WHERE catalog_id='new-pot'");
+ assert.equal(saved.private_story,undefined);
+ assert.equal(saved.studio_sha256,'a'.repeat(64));
+});
+
+test('trusted admission is durable, per-seller and global quota, minimal audit; direct phone denied',async t=>{
+ const db=await fixture();t.after(()=>db.close());
+ const details={notice_version:'artisan-intake-v2-storage',language:'mr',photo_count:2,includes_story:true,includes_voice:false};
+ const admit=(user,kind='create',body=details)=>value(db,'SELECT bzs_trusted_intake_admit($1::uuid,$2,$3,$4::jsonb) AS value',[user,AI_SESSION,kind,JSON.stringify(body)]);
+ await login(db,S1);await assert.rejects(admit(S1),/permission denied/);
+ await db.exec('RESET ROLE');
+ await db.exec('UPDATE bzs_private.ai_admission_config SET seller_limit=2,global_limit=3');
+ await db.exec('SET ROLE service_role');
+ await assert.rejects(admit(UNKNOWN),/SELLER_AUTH_REQUIRED/);
+ await assert.rejects(admit(S1,'create',{...details,notice_version:'unknown'}),/INTAKE_NOTICE_REQUIRED/);
+ const a=await admit(S1),b=await admit(S1,'retry',{});assert.equal(a.seller_id,'s1');assert.notEqual(a.attempt_id,b.attempt_id);
+ await assert.rejects(admit(S1),/AI_ADMISSION_LIMIT/);
+ await admit(S2);await assert.rejects(admit(S2),/AI_ADMISSION_LIMIT/);
+ await db.exec('RESET ROLE');
+ assert.equal(Number(await value(db,'SELECT count(*) AS value FROM bzs_private.intake_authorizations')),2);
+ assert.equal(Number(await value(db,'SELECT count(*) AS value FROM bzs_private.ai_admission_attempts')),3);
+ const audit=await value(db,"SELECT to_jsonb(a) AS value FROM bzs_private.intake_authorizations a WHERE seller_id='s1'");
+ assert.equal(audit.language,'mr');assert.equal(audit.includes_story,true);assert.equal(audit.story_text,undefined);
+ await db.exec("UPDATE bzs_private.ai_admission_attempts SET created_epoch=0; SET ROLE service_role");
+ await admit(S1);
+});
+
+test('private media journal: no client storage access, no premature publication, exact storage binding and partner revocation',async t=>{
+ const db=await fixture();t.after(()=>db.close());
+ const plan=(key='media',user=S1,exp=1)=>value(db,'SELECT bzs_trusted_media_plan($1::uuid,$2,$3,$4) AS value',[user,'new-pot',exp,key]);
+ const finish=(p,key='media',user=S1,sha='a'.repeat(64),validation='decoded-no-private-metadata-v1')=>value(db,'SELECT bzs_trusted_media_finalize($1::uuid,$2,$3,$4,$5::uuid,$6,$7,$8,$9,$10) AS value',[user,'new-pot',1,key,p.journal_id,sha,'image/png',40,32,validation]);
+ await db.exec('SET ROLE service_role');await importReceipt(db,'import',sourceReceipt);
+ await login(db,S1);
+ await assert.rejects(plan(),/permission denied/);
+ await assert.rejects(db.query("INSERT INTO storage.objects(bucket_id,name) VALUES('bzs-prepared','attack')"),/row-level security/);
+ assert.equal(Number(await value(db,"SELECT count(*) AS value FROM storage.buckets WHERE id='bzs-prepared'")),0);
+ await assert.rejects(value(db,"SELECT bzs_visibility_request('new-pot','too-soon','{\"expected_revision\":1,\"visible\":true}'::jsonb) AS value"),/PREPARED_MEDIA_REQUIRED/);
+ await db.exec('RESET ROLE; SET ROLE service_role');
+ const p=await plan();assert.equal(p.replay,false);
+ assert.deepEqual(await plan(),p);
+ assert.match(p.object_key,/^s1\/[0-9a-f-]{36}\/[0-9a-f]{64}\/a{64}$/);
+ await assert.rejects(finish(p,'media',S1,'b'.repeat(64)),/MEDIA_RECEIPT_MISMATCH/);
+ await assert.rejects(finish(p,'media',S1,'a'.repeat(64),'unverified'),/INVALID_PREPARED_IMAGE/);
+ await assert.rejects(finish(p),/PREPARED_STORAGE_UNAVAILABLE/);
+ await assert.rejects(finish(p,'media',S2),/PRODUCT_NOT_FOUND/);
+ // Simulated provider metadata write. Production bytes are uploaded/verified
+ // by the Edge, never by this SQL test or directly by a phone.
+ await db.exec('RESET ROLE');await db.query("INSERT INTO storage.objects(bucket_id,name) VALUES('bzs-prepared',$1)",[p.object_key]);
+ await login(db,S1);
+ assert.equal(Number(await value(db,"SELECT count(*) AS value FROM storage.objects WHERE bucket_id='bzs-prepared'")),0);
+ await db.exec('RESET ROLE; SET ROLE service_role');
+ const done=await finish(p);assert.equal(done.revision,2);assert.equal(done.prepared_asset.sha256,'a'.repeat(64));assert.equal(done.prepared_asset.storage_key,undefined);
+ assert.deepEqual(await finish(p),done);
+ assert.deepEqual(await plan(),{replay:true,product:done});
+ await assert.rejects(value(db,"SELECT bzs_trusted_partner_asset($1::uuid,'s1',$2) AS value",[P1,done.prepared_asset.asset_id]),/ASSET_NOT_AUTHORIZED/);
+ await login(db,S1);
+ const intent=await value(db,"SELECT bzs_visibility_request('new-pot','publish','{\"expected_revision\":2,\"visible\":true}'::jsonb) AS value");
+ assert.equal(intent.product.status,'SUBMISSION_PENDING');
+ await db.exec('RESET ROLE; SET ROLE service_role');
+ const asset=await value(db,"SELECT bzs_trusted_partner_asset($1::uuid,'s1',$2) AS value",[P1,done.prepared_asset.asset_id]);
+ assert.equal(asset.object_key,p.object_key);
+ await assert.rejects(value(db,"SELECT bzs_trusted_partner_asset($1::uuid,'s1',$2) AS value",[P2,done.prepared_asset.asset_id]),/NOT_FOUND_OR_NOT_AUTHORIZED/);
+ await db.exec('RESET ROLE');
+ assert.equal(Number(await value(db,"SELECT count(*) AS value FROM bzs_private.media_journal WHERE phase='COMMITTED'")),1);
+ // Missing storage invalidates partner retrieval; no fake data returned.
+ await db.query("DELETE FROM storage.objects WHERE name=$1",[p.object_key]);await db.exec('SET ROLE service_role');
+ await assert.rejects(value(db,"SELECT bzs_trusted_partner_asset($1::uuid,'s1',$2) AS value",[P1,done.prepared_asset.asset_id]),/PREPARED_STORAGE_UNAVAILABLE/);
+});
+
+test('private raw archive is consent-bound and immutable across retries; only completed storage plan can finalize',async t=>{
+ const db=await fixture();t.after(()=>db.close());await db.exec('SET ROLE service_role');
+ const details={notice_version:'artisan-intake-v2-storage',language:'mr',photo_count:1,includes_story:true,includes_voice:true};
+ const a=await value(db,'SELECT bzs_trusted_intake_admit($1::uuid,$2,$3,$4::jsonb) AS value',[S1,AI_SESSION,'create',JSON.stringify(details)]);
+ const files=[{slot:0,kind:'photos',sha256:'a'.repeat(64),bytes:10,suffix:'.jpg'},{slot:3,kind:'voice',sha256:'b'.repeat(64),bytes:9,suffix:'.wav'}];
+ const plan=(story='A real craft story',attempt=a.attempt_id,user=S1)=>value(db,'SELECT bzs_trusted_raw_plan($1::uuid,$2,$3,$4,$5::jsonb) AS value',[user,AI_SESSION,attempt,story,JSON.stringify(files)]);
+ await assert.rejects(plan('story','unverified'),/INTAKE_NOTICE_REQUIRED/);
+ const raw=await plan();assert.deepEqual(await plan(),raw);
+ await assert.rejects(plan('changed story'),/INTAKE_SESSION_CONFLICT/);
+ await assert.rejects(value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S1,AI_SESSION,a.attempt_id]),/RAW_STORAGE_UNAVAILABLE/);
+ await db.exec('RESET ROLE');
+ for(const file of raw.files)await db.query("INSERT INTO storage.objects(bucket_id,name) VALUES('bzs-raw',$1)",[file.object_key]);
+ await login(db,S1);
+ assert.equal(Number(await value(db,"SELECT count(*) AS value FROM storage.objects WHERE bucket_id='bzs-raw'")),0);
+ await assert.rejects(plan(),/permission denied/);
+ await db.exec('RESET ROLE; SET ROLE service_role');
+ const saved=await value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S1,AI_SESSION,a.attempt_id]);
+ assert.equal(saved.phase,'ARCHIVED');assert.deepEqual(await value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S1,AI_SESSION,a.attempt_id]),saved);
+ await assert.rejects(value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S2,AI_SESSION,a.attempt_id]),/INTAKE_NOTICE_REQUIRED/);
 });

@@ -32,7 +32,10 @@ Supabase project URL, hosted deployment, payment or ONDC partner is configured.
 - `202612310007`: itemized immutable statement revisions, exact gross/variance and partner-reported payout reference; never claim a bank payment.
 - `202612310008`: support case ledger, scoped local dialogue, independent intent IDs, assigned-partner proposal and seller-only closure. No actual network grievance filing.
 - `202612310009`: stable read-only projections and one-snapshot reconciliation of stock, stale orders and events. Flags only; does not release stock or change state.
-- `functions/merchant`: partial TypeScript Edge HTTP adapter preserving the existing URL contract for the implemented seller and assigned-partner actions. Explicit Auth user check using the operator project URL and publishable/anon key, then user JWT forwarded to allowlisted RPCs. Does not use privileged keys or issue direct table writes. Unported paths fail 501, not fake success; no hosted Edge deployment/config yet.
+- `202612310010`: service-role-only consent/admission and verified receipt import, Auth UUID re-bound to an enrolled seller, exact paise and immutable raw receipt SHA-256 version (not silently equal to earlier Python-canonical hash).
+- `202612310011`: server-only prepared-image Storage, private restrictive policies even if broad client grants exist, durable plan/finalize journal, exact receipt and decoded image proof, partner-only read while seller-authorized, no direct object URL.
+- `202612310012`: separately private raw evidence bucket + consent v2 + durable intake manifest, exact original-byte SHA and no upstream AI submission until the Storage archive is complete. Story/recordings remain private; no real data or retention/deletion action.
+- `functions/merchant`: partial TypeScript Edge HTTP adapter preserving the existing URL contract for the implemented seller and assigned-partner actions. Explicit Auth user check using the operator project URL and publishable/anon key, then user JWT forwarded to allowlisted RPCs. Does not use privileged keys or issue direct table writes. Unported paths fail closed, not fake success. When configured with optional server-only bridge secrets, the same function handles listing sessions, raw archive, receipt import, prepared media and scoped partner asset retrieval. Local config explicitly disables gateway JWT precheck and verifies Auth /user for every request; no hosted Edge deployment yet.
 
 Prepared image bytes remain in the staging schema to preserve the present
 receipt contract; moving them to private Supabase Storage is a separate
@@ -60,8 +63,7 @@ No actual Supabase keys or project needed.
 | Production | Actual SNP sandbox and commercial approval, legal/privacy and operations, actual seller pilot, stable GPU hosting (Kaggle is testing only) |
 
 Do not run the hosted migration until owner-provided staging project access
-is available and staging schema/cutover reviewed. The old APK and FastAPI
-runtime remain unchanged and runnable. Never deploy from feature branch
+is available and staging schema/cutover reviewed. The old APK and FastAPI runtime remain unchanged and runnable; the new mobile client must explicitly opt into Supabase merchant mode. Never deploy from feature branch
 automatically; CI is testing only. Do not replace old production data or
 delete existing objects. A future import must preserve original receipt
 hashes, command fingerprints/responses, ordered outbox and all audit evidence,
@@ -73,7 +75,7 @@ Reference: [Auth](https://supabase.com/docs/guides/auth),
 
 ### Next gate: secure AI and private Storage bridge
 
-The existing Python gateway is the contract reference, not a live host. The staged WebCrypto signer in `functions/merchant/delegation.ts` now derives all seven operations and fresh nonces with Ed25519 and passes Node signature/tamper tests and a synthetic Node-to-Python PyJWT verification. It is not connected to HTTP handlers or the private upstream verifier yet. Preserve the exact JWS token: issuer `baazarsetu-commerce-gateway`, audience
+The existing Python gateway is the contract reference, not a live host. The staged WebCrypto signer derives all seven exact operations and passes Node signature/tamper tests, Python PyJWT and actual private verifier tests: all 7 accepted, 7 replays and 8 malformed/expired/wrong-scope/header variants denied. Private AI branch a1b14b0 adds decoded safe-static-image validation and exact dimension/proof headers; 4 CPU helper tests and isolated actual byte verifier checks passed. The frontend Edge bridge uses this protocol and simulated upstream/providers; real GPU/hosted testing remains. Preserve the exact JWS token: issuer `baazarsetu-commerce-gateway`, audience
 `baazarsetu-ai-listing`, type `baazarsetu-listing+jwt`, configured key ID,
 seller/session/operation/method/path/revision, iat/nbf/exp/jti; create TTL
 60 s and others 30 s. Verify cross-language signatures against actual existing
@@ -98,9 +100,7 @@ The current Python gateway accepts up to 3 photos plus optional voice,
 each up to 25 MiB, with bounded multipart fields; a straight port that buffers
 all files repeatedly may exceed Edge CPU/memory/runtime limits. Test Deno
 streaming multipart/Storage transfer, worst-case sizes, content inspection,
-and timeout/abort handling before enabling the route. Any new private AI
-worker changes must be separately scoped and tested; no GPU needed for the
-signature/receipt contract. Actual Kaggle tunnel changes are applied only
+and timeout/abort handling before enabling the route. The staged Edge bridge now enforces a deliberately smaller aggregate 28 MiB raw archive and 8 MiB per original, retains exact bytes, requires v2 Storage notice, and checks a request-scoped 120-second network deadline; no silent recompression. The existing pilot remains unchanged. Validate the new caps, actual Edge memory/CPU and real camera submissions before a seller pilot. Actual Kaggle tunnel changes are applied only
 to the operator-controlled test secret. Do not use Kaggle for live sellers.
 
 Use a new isolated staging Supabase project (not any existing team production

@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --experimental-strip-types --test catalogue.test.mjs edge.test.mjs delegation.test.mjs",
-    "typecheck": "tsc --noEmit --strict --target ES2022 --module esnext --lib ES2023,DOM,DOM.Iterable ../functions/merchant/handler.ts ../functions/merchant/delegation.ts"
+    "test": "node --experimental-strip-types --test catalogue.test.mjs edge.test.mjs delegation.test.mjs bridge.test.mjs",
+    "typecheck": "tsc --noEmit --allowImportingTsExtensions --strict --target ES2022 --module esnext --lib ES2023,DOM,DOM.Iterable ../functions/merchant/handler.ts ../functions/merchant/delegation.ts ../functions/merchant/ai_gateway.ts ../functions/merchant/merchant_bridge.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.4",

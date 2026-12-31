@@ -1,0 +1,7 @@
+# Local project definition only. Do not link/deploy to an actual project
+# automatically. The Edge function explicitly verifies /auth/v1/user over
+# the trusted project origin before every RPC, including bridge requests.
+project_id = "baazarsetu-staging"
+
+[functions.merchant]
+verify_jwt = false

@@ -14,7 +14,7 @@ function fixture(authStatus=200,rpcStatus=200,rpcResponse={ok:true}) {
  const calls=[];
  const handler=createMerchantHandler(config,async(url,init)=>{
   calls.push({url:String(url),init});
-  if(String(url)===origin+'/auth/v1/user') return Response.json(authStatus===200?{id:sellerId,user_metadata:{seller_id:'attacker'}}:{error:'private-provider-detail'},{status:authStatus});
+  if(String(url)===origin+'/auth/v1/user') return Response.json(authStatus===200?{id:sellerId,role:"authenticated",user_metadata:{seller_id:'attacker'}}:{error:'private-provider-detail'},{status:authStatus});
   return Response.json(rpcResponse,{status:rpcStatus});
  });
  return {handler,calls};
@@ -24,7 +24,7 @@ test('forged token and legacy identity headers never reach RPC',async()=>{
  assert.equal((await f.handler(request('me'))).status,401);
  assert.equal(f.calls.length,1);
  const g=fixture();
- for(const headers of [{Authorization:'invalid'},{'X-Seller-Id':'s2'},{'X-API-Key':'legacy'}]){
+ for(const headers of [{Authorization:'invalid'},{Authorization:'Bearer sb_secret_fixture'},{'X-Seller-Id':'s2'},{'X-API-Key':'legacy'}]){
   const r=await g.handler(request('me',undefined,headers));assert.equal(r.status,401);
  }
  assert.equal(g.calls.length,0);
