@@ -73,8 +73,7 @@ Reference: [Auth](https://supabase.com/docs/guides/auth),
 
 ### Next gate: secure AI and private Storage bridge
 
-The existing Python gateway is the contract reference, not a live host. Port
-its Ed25519 JWS token exactly: issuer `baazarsetu-commerce-gateway`, audience
+The existing Python gateway is the contract reference, not a live host. The staged WebCrypto signer in `functions/merchant/delegation.ts` now derives all seven operations and fresh nonces with Ed25519 and passes Node signature/tamper tests and a synthetic Node-to-Python PyJWT verification. It is not connected to HTTP handlers or the private upstream verifier yet. Preserve the exact JWS token: issuer `baazarsetu-commerce-gateway`, audience
 `baazarsetu-ai-listing`, type `baazarsetu-listing+jwt`, configured key ID,
 seller/session/operation/method/path/revision, iat/nbf/exp/jti; create TTL
 60 s and others 30 s. Verify cross-language signatures against actual existing
