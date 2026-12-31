@@ -219,6 +219,110 @@ class MerchantHostTests(unittest.TestCase):
             422,
         )
 
+    def test_local_support_case_scope_and_explicit_resolution(self):
+        seller = {
+            "Authorization": "Bearer " + self.token(),
+            "Idempotency-Key": "new-case",
+        }
+        body = {"category": "technical", "summary": "Fixture synchronisation issue"}
+        r = self.client.post("/api/v2/commerce/support", headers=seller, json=body)
+        self.assertEqual(r.status_code, 200, r.text)
+        issue = r.json()
+        self.assertEqual(issue["state"], "OPEN")
+        self.assertIsNone(issue["partner_reported_reference"])
+        bad = self.client.post(
+            "/api/v2/commerce/support",
+            headers={**seller, "Idempotency-Key": "missing-order"},
+            json={**body, "order_id": "not-owned"},
+        )
+        self.assertEqual(bad.status_code, 404)
+
+        self.assertEqual(
+            self.client.post(
+                "/api/v2/commerce/support", headers=seller, json=body
+            ).json(),
+            issue,
+        )
+        base = "/api/v2/commerce/support/" + issue["case_id"]
+        self.assertEqual(
+            self.read(base, token=self.token(sub="subject-B")).status_code, 404
+        )
+        partner = self.token(
+            sub="partner-subject", client_id="partner-client", scope="partner:commerce"
+        )
+        path = "/api/v2/commerce/partners/s1/support/" + issue["case_id"] + "/action"
+
+        def action(path, token, rev, name, key, note=None):
+            payload = {"expected_revision": rev, "action": name}
+            if note:
+                payload["note"] = note
+            return self.client.post(
+                path,
+                headers={"Authorization": "Bearer " + token, "Idempotency-Key": key},
+                json=payload,
+            )
+
+        self.assertEqual(
+            action(
+                base + "/action", self.token(), 1, "accept_resolution", "early"
+            ).status_code,
+            409,
+        )
+        r = action(path, partner, 1, "acknowledge", "ack")
+        self.assertEqual(r.json()["state"], "IN_REVIEW")
+        self.assertEqual(
+            action(path, partner, 1, "respond", "stale", "Old response").status_code,
+            409,
+        )
+        link = self.client.post(
+            path,
+            headers={"Authorization": "Bearer " + partner, "Idempotency-Key": "link"},
+            json={
+                "expected_revision": 2,
+                "action": "link_partner_reference",
+                "reference": "not-network-linked",
+            },
+        )
+        self.assertEqual(link.status_code, 409)
+
+        r = action(
+            path, partner, 2, "propose_resolution", "propose", "Fixture resolution"
+        )
+        self.assertEqual(r.json()["state"], "PROPOSED")
+        r = action(
+            base + "/action",
+            self.token(),
+            3,
+            "reject_resolution",
+            "reject",
+            "Still failing",
+        )
+        self.assertEqual(r.json()["state"], "IN_REVIEW")
+        r = action(
+            base + "/action",
+            self.token(),
+            4,
+            "request_escalation",
+            "escalate",
+            "More help",
+        )
+        self.assertTrue(r.json()["escalation_requested"])
+        r = action(
+            path, partner, 5, "propose_resolution", "proposal2", "Second proposal"
+        )
+        self.assertEqual(r.json()["state"], "PROPOSED")
+        r = action(base + "/action", self.token(), 6, "accept_resolution", "accepted")
+        self.assertEqual(r.json()["state"], "CLOSED")
+        self.assertEqual(len(r.json()["actions"]), 7)
+        self.assertEqual(
+            self.read(
+                "/api/v2/commerce/partners/s2/support", token=partner
+            ).status_code,
+            404,
+        )
+        self.assertEqual(self.read("/api/v2/commerce/catalogue").json(), [])
+        self.assertEqual(self.read("/api/v2/commerce/earnings").json(), [])
+
     def test_legacy_routes_not_mounted(self):
         for path in (
             "/docs",

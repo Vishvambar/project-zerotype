@@ -575,6 +575,16 @@ class CommerceStore:
         finally:
             db.close()
 
+    def get_order(self, seller: str, order_id: str) -> dict:
+        """Read one current owner-scoped order for support or reconciliation."""
+        self._partner(seller)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            return self._order(db, seller, order_id)
+        finally:
+            db.close()
+
     def list_orders(self, seller: str) -> list[dict]:
         """Read the seller's own orders and immutable merchandise line totals."""
         self._partner(seller)

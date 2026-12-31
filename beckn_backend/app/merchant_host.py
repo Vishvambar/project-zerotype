@@ -18,6 +18,8 @@ from app.merchant_identity import MerchantIdentity
 from app.request_limits import BoundedRequestBody
 from app.routes.commerce_routes import SellerIdentity, commerce_router
 from app.routes.listing_routes import listing_router
+from app.routes.support_routes import support_router
+from app.support_cases import SupportCases
 
 
 def create_merchant_app(
@@ -65,6 +67,14 @@ def create_merchant_app(
             gateway,
             identity.seller,
             IntakeAuthorization(Path(store.path + ".intake-audit.sqlite")),
+        )
+    )
+
+    app.include_router(
+        support_router(
+            SupportCases(Path(store.path + ".support.sqlite"), store),
+            identity.seller,
+            identity.partner,
         )
     )
 

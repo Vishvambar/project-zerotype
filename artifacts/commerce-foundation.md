@@ -242,3 +242,25 @@ fails. Before any real deployment: stop older writers, back up and validate a
 copy first, resolve any open legacy full-order returns with the actual partner,
 verify exact category eligibility, returns windows, reverse logistics and
 contracted refund/statement responsibilities. This is not ONDC certification.
+
+## Local seller support (not IGM network submission)
+The isolated merchant gateway exposes seller and assigned-partner support
+endpoints. A seller may create an order-linked, product-linked or general
+technical ticket. Linked records must actually belong to the seller.
+The partner can acknowledge, request information, respond, propose a
+resolution or attach a partner-reported network reference to a linked case;
+only the seller can accept a proposed resolution to close a ticket.
+Rejection and escalation-request actions preserve the history. Idempotent
+commands and revision checks protect repeat/out-of-order messages. No
+financial, inventory, order or network effects occur. The support ledger is
+separate from commerce state, and must have private storage, retention and
+operator access controls before deployment. First bounded case list is a
+pilot limit; full pagination and seller-facing support UI remain next work.
+
+This local system is deliberately separate from the actual ONDC IGM protocol;
+network-linked cases require the selected SNP's documented contract and a
+real reference. Non-order technical problems cannot be represented as a
+network grievance. Actual applicable response deadlines, complaint contacts,
+resolution officers, escalation and dispute rules must be confirmed with the
+partner. See the official ONDC IGM guidance and policy chapter 6; never infer
+a seller-wide SLA from consumer-facing examples.
