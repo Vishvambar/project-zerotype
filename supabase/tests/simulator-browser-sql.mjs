@@ -67,13 +67,13 @@ try{
  let ret=(await caseList(order,'return')).find(c=>c.state==='RECEIVED');assert.ok(ret);
  assert.equal(await button('Complete return').count(),0);
  await fixture.seller('SELECT bzs_seller_case_command($1,$2,$3,$4,$5::jsonb) AS value',[order,ret.case_id,'seller-inspect','return_inspect',JSON.stringify({expected_revision:ret.revision,lines:[{catalog_id:'sim-pot',sellable_quantity:0}]})]);
- await refresh();await click('Complete return');assert.equal((await product()).on_hand,18);
+ await refresh();assert.equal(await page.locator('#guidedCase').inputValue(),ret.case_id);await click('Complete return');assert.equal((await product()).on_hand,18);
  assert.equal((await orderById(order)).return_summary.restocked_units,0);
  // Remaining delivered unit is sellable; repeat the independent case.
  await page.locator('#guidedCase').selectOption('');await click('Request return');await click('Mark return received');
  ret=(await caseList(order,'return')).find(c=>c.state==='RECEIVED');assert.ok(ret);
  await fixture.seller('SELECT bzs_seller_case_command($1,$2,$3,$4,$5::jsonb) AS value',[order,ret.case_id,'seller-inspect-sellable','return_inspect',JSON.stringify({expected_revision:ret.revision,lines:[{catalog_id:'sim-pot',sellable_quantity:1}]})]);
- await refresh();await click('Complete return');assert.equal((await product()).on_hand,19);assert.equal((await orderById(order)).return_summary.restocked_units,1);
+ await refresh();assert.equal(await page.locator('#guidedCase').inputValue(),ret.case_id);await click('Complete return');assert.equal((await product()).on_hand,19);assert.equal((await orderById(order)).return_summary.restocked_units,1);
  await tab('Statements & support');await click('Send matching statement');
  let statements=await fixture.seller('SELECT bzs_seller_statements($1) AS value',[order]);assert.equal(statements[0].expected_net_paise,0);assert.equal(statements[0].status,'PARTNER_REPORTED_MATCH');
  await click('Test discrepancy');statements=await fixture.seller('SELECT bzs_seller_statements($1) AS value',[order]);assert.equal(statements.length,2);assert.equal(statements[1].variance_paise,-100);assert.equal(statements[1].status,'PARTNER_REPORTED_MISMATCH');

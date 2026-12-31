@@ -149,6 +149,7 @@ async function loadCaseData(){
 }
 async function refresh(){
  const seller=v('seller'),current=++epoch;
+ const previousOrder=v('orderChoice'),previousCase=v('guidedCase'),previousAdvancedCase=v('caseChoice');
  if(!seller)return;
  caseDataReady=false;
  const [p,o,e,s,ops]=await Promise.all([read('catalogue'),read('orders'),read('events'),read('support'),read('operations')]);
@@ -156,7 +157,17 @@ async function refresh(){
  caseDataReady=false;
  snapshot={products:p.records??[],orders:o.records??[],events:e.items??[],support:Array.isArray(s)?s:s.items??[],operations:ops,cases:[],statements:[]};draw();
  if(!v('orderChoice')&&snapshot.orders.length)set('orderChoice',snapshot.orders[0].order_id);
- if(v('orderChoice'))await loadCaseData();
+ if(v('orderChoice')){
+  await loadCaseData();
+  // Refreshing clears the case list during the order snapshot load. Restore
+  // only selections that still belong to the exact same freshly loaded order.
+  // Otherwise the return inspection step silently resets to New request.
+  if(caseDataReady&&v('orderChoice')===previousOrder){
+   if(snapshot.cases.some(c=>c.case_id===previousCase))set('guidedCase',previousCase);
+   if(snapshot.cases.some(c=>c.case_id===previousAdvancedCase))set('caseChoice',previousAdvancedCase);
+   drawGuides();
+  }
+ }
  status('Current fixture: '+seller+'. Refresh the phone app to see the same state.');
 }
 function resetSelections(){
