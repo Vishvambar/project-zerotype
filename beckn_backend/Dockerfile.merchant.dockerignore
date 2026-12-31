@@ -1,6 +1,7 @@
 **
 !requirements-merchant.lock
 !app/
+app/**
 !app/__init__.py
 !app/commerce.py
 !app/intake_authorization.py
@@ -11,9 +12,11 @@
 !app/request_limits.py
 !app/support_cases.py
 !app/routes/
+app/routes/**
 !app/routes/__init__.py
 !app/routes/commerce_routes.py
 !app/routes/listing_routes.py
 !app/routes/support_routes.py
 !scripts/
+scripts/**
 !scripts/merchant_recovery.py

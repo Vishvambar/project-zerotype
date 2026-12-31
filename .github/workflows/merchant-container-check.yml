@@ -38,11 +38,11 @@ jobs:
           from fastapi.testclient import TestClient
           from app.merchant_config import create_app_from_config
 
-          assert os.getuid() == 10001
-          assert importlib.util.find_spec("main") is None
-          assert importlib.util.find_spec("app.routes.beckn_routes") is None
-          assert not Path("/app/.env").exists()
-          assert not Path("/app/uploads").exists()
+          assert os.getuid() == 10001, "container must run as UID 10001"
+          assert importlib.util.find_spec("main") is None, "legacy main module packaged"
+          assert importlib.util.find_spec("app.routes.beckn_routes") is None, "legacy Beckn routes packaged"
+          assert not Path("/app/.env").exists(), "unexpected dotenv file packaged"
+          assert not Path("/app/uploads").exists(), "unexpected uploads packaged"
           try:
               create_app_from_config()
           except RuntimeError:

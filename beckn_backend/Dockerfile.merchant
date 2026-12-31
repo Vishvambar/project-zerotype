@@ -10,7 +10,9 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r
     && groupadd --gid 10001 merchant \
     && useradd --uid 10001 --gid 10001 --no-create-home --system merchant \
     && install -d -m 0700 -o 10001 -g 10001 /var/lib/baazarsetu /run/merchant
-COPY app /app/app
+# Explicit copy list is a second boundary independent of Dockerignore rules.
+COPY app/__init__.py app/commerce.py app/intake_authorization.py app/listing_gateway.py app/merchant_config.py app/merchant_host.py app/merchant_identity.py app/request_limits.py app/support_cases.py /app/app/
+COPY app/routes/__init__.py app/routes/commerce_routes.py app/routes/listing_routes.py app/routes/support_routes.py /app/app/routes/
 COPY scripts/merchant_recovery.py /app/scripts/merchant_recovery.py
 USER 10001:10001
 EXPOSE 8000
