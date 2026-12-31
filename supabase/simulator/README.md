@@ -17,18 +17,22 @@
 
 Why not host the panel directly from an Edge Function? [Supabase's official limits](https://supabase.com/docs/guides/functions/limits) state that GET HTML on the default shared domain is rewritten to plain text. This static companion runs locally with no new hosting account, additional domain or paid service. The phone still talks to the actual hosted staging backend.
 
+## Guided workflow
+
+Choose Orders, Catalogue, Returns & cancellations, or Statements & support. Normal actions generate the correct request automatically; read the next-step message and refresh after acting on the phone. **Advanced tests & diagnostics** exposes the original scenario controls, exact request/replay, delay/loss and diagnostics for deliberate fault testing. See the [research and evaluation rationale](UX_REDESIGN.md).
+
 ## Manual workflow checklist
 
 | Step | Test-lab action | Expected result in seller app |
 |---|---|---|
 | 1. Catalogue | Select fixture seller; refresh. Two pre-seeded test catalogues are clearly marked TEST (commerce-only, not a real AI approval). | Exactly the corresponding seller's own stock and price. |
-| 2. Listing | Create real test listing via phone and approve price; request publication. Select pending PUBLISH, prepare and send ACCEPTED. Then VISIBLE, separately. | Pending, accepted, then visible; never confuse network acceptance with visibility. |
-| 3. New order | Pick a visible product, quantity, prepare **New buyer order**, inspect exact paise, send. | New RESERVED order; available stock drops, stock cannot oversell. |
+| 2. Listing | Create real test listing via phone and approve price; request publication. Open Catalogue, select the pending listing, Accept listing, then Make listing visible. | Pending, accepted, then visible; never confuse network acceptance with visibility. |
+| 3. New order | In Orders, choose a visible product, review quantity and total, then **Create test order**. | New RESERVED order; available stock drops, stock cannot oversell. |
 | 4. Seller actions | Accept and pack in app; refresh simulator; select order. | ACCEPTED/PACKED revision changes, not automatically done by simulator. |
-| 5. Delivery | Send handoff then delivery with current revisions. | HANDED_OVER then DELIVERED; reservation and stock conserved. |
+| 5. Delivery | Click Confirm pickup, then Mark delivered; the panel uses current revisions. | HANDED_OVER then DELIVERED; reservation and stock conserved. |
 | 6. Partial cancel | On a fresh eligible order, request item cancel for one unit. Confirm or reject case separately. | Pending request, then exact cancellation quantity; non-cancelled units remain. |
 | 7. Return | On delivered order request return, mark received. Inspect in app (sellable 0 for damage, 1 for resale). Complete only after inspection. | Damaged unit not restocked, sellable units restored, current order/report state consistent. |
-| 8. Statements | Prepare synthetic matched/mismatched statement; explicitly inspect generated lines. | Partner-reported match/mismatch, not proof of bank payout. Correct with next statement revision. |
+| 8. Statements | Choose Statements & support, select the order and send a matching or deliberately mismatched statement. Inspect generated lines in Advanced if needed. | Partner-reported match/mismatch, not proof of bank payout. Correct with next statement revision. |
 | 9. Support | Open ticket in app; select and acknowledge, propose resolution; seller accepts in app. | Real staged case progression; only seller closes. |
 | 10. Failures | Toggle lost acknowledgment or delay; replay exact command. Race two buyers for remaining stock. Modify revision, amount, quantity after preparing to test denial. | No duplicate order/stock decrement; exactly one competing reservation succeeds; stale or invalid commands rejected. No real network is involved. |
 | 11. Isolation | Switch to other synthetic seller and refresh; sign into the separate seller account on phone. | Correct independent catalogue, orders and cases. Operator cannot inject an unmarked seller. |
