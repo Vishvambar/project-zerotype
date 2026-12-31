@@ -16,6 +16,18 @@ import 'package:project_zerotype/views/quick_listing/quick_listing_copy.dart';
 import 'package:project_zerotype/views/quick_listing/quick_listing_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Simulate one failed device write after the server has already approved.
+class _FailFirstReceiptStore extends ListingStore {
+  int attempts = 0;
+
+  @override
+  Future<void> save(ListingDraft draft) async {
+    attempts++;
+    if (attempts == 1) throw StateError('Device storage full');
+    return super.save(draft);
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -189,6 +201,72 @@ void main() {
       );
       expect(restored.approved, isTrue);
       expect(restored.artisanDescription, 'My handmade pot');
+    },
+  );
+
+  testWidgets(
+    'server approval is not a saved phone product until cache succeeds',
+    (tester) async {
+      final draft = ListingDraft()..connectedSessionId = 'test-cache';
+      final store = _FailFirstReceiptStore();
+      var requests = 0;
+      final api = ListingSessionApi(
+        'http://localhost:8000',
+        client: MockClient((request) async {
+          requests++;
+          expect(request.method, 'GET');
+          return http.Response(
+            jsonEncode({
+              'session_id': 'test-cache',
+              'revision': 4,
+              'status': 'APPROVED_LOCAL',
+              'receipt': {
+                'status': 'LOCAL_LISTING_SAVED',
+                'external_marketplace_status': 'NOT_SUBMITTED',
+                'session_revision': 4,
+                'product_name': 'Clay pot',
+                'materials': ['Clay'],
+                'final_price_inr': 150,
+                'stock_count': 4,
+              },
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(api.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectedListingScreen(
+            api: api,
+            draft: draft,
+            store: store,
+            copy: const QuickCopy('en'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Saved on the private server'), findsOneWidget);
+      expect(draft.approved, isFalse);
+      expect(draft.connectedReceipt, isNull);
+      expect(await store.load(), isEmpty);
+      expect(find.text('Done'), findsNothing);
+      expect(
+        find.textContaining('this phone could not save a copy'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(find.text('Save on this phone'));
+      await tester.tap(find.text('Save on this phone'));
+      await tester.pumpAndSettle();
+      expect(requests, 1);
+      expect(store.attempts, 2);
+      expect(draft.approved, isTrue);
+      expect((await store.load()).single.approved, isTrue);
+      expect(find.text('Done'), findsOneWidget);
+      expect(
+        find.textContaining('this phone could not save a copy'),
+        findsNothing,
+      );
     },
   );
 

@@ -38,6 +38,7 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
   String? _error;
   String? _editGroup;
   bool _studioLoaded = false;
+  bool _receiptSaved = false;
   Future<Uint8List>? _studioFuture;
   String? _studioPath;
   Timer? _poll;
@@ -94,7 +95,9 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
         _editGroup = null;
       });
       if (result['status'] == 'APPROVED_LOCAL') {
-        await _saveReceipt(Map<String, dynamic>.from(result['receipt'] as Map));
+        await _cacheReceipt(
+          Map<String, dynamic>.from(result['receipt'] as Map),
+        );
       }
     } on ListingSessionException catch (error) {
       if (mounted) {
@@ -116,11 +119,13 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
     } catch (_) {
       if (mounted) {
         setState(
-          () => _error = t(
-            'Could not connect or save. Your original draft is retained. Try again.',
-            'कनेक्शन या सहेजने में समस्या। मूल ड्राफ्ट सुरक्षित है। फिर कोशिश करें।',
-            'कनेक्शन किंवा जतन करण्यात अडचण. मूळ मसुदा सुरक्षित आहे. पुन्हा प्रयत्न करा.',
-          ),
+          () => _error = _state?['status'] == 'APPROVED_LOCAL'
+              ? _localSaveError
+              : t(
+                  'Could not connect or save. Your original draft is retained. Try again.',
+                  'कनेक्शन या सहेजने में समस्या। मूल ड्राफ्ट सुरक्षित है। फिर कोशिश करें।',
+                  'कनेक्शन किंवा जतन करण्यात अडचण. मूळ मसुदा सुरक्षित आहे. पुन्हा प्रयत्न करा.',
+                ),
         );
       }
     } finally {
@@ -131,34 +136,71 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
     }
   }
 
-  Future<void> _saveReceipt(Map<String, dynamic> receipt) async {
-    final d = widget.draft;
-    if (d.connectedReceipt?['session_revision'] !=
+  /// Persist an approved receipt before marking the shared draft as approved.
+  /// Failed device storage must not turn a pending draft into a saved product.
+  Future<void> _cacheReceipt(Map<String, dynamic> receipt) async {
+    final original = widget.draft;
+    final candidate = ListingDraft.fromJson(original.toJson());
+    if (candidate.connectedReceipt?['session_revision'] !=
         receipt['session_revision']) {
-      d.changed();
-      d.connectedReceipt = receipt;
-      // The checked preview is cached locally; reopening does not need a key,
-      // a server connection, or another AI run. Approval remains saved even
-      // if optional preview caching fails.
+      candidate.changed();
+      candidate.connectedReceipt = receipt;
       final preview = _studioFuture;
       if (_studioLoaded && preview != null) {
         try {
-          d.approvedStudioThumbnail = await widget.store
+          candidate.approvedStudioThumbnail = await widget.store
               .approvedStudioThumbnail(await preview);
         } catch (_) {
-          // Original photos remain available in the saved snapshot.
+          // The original photos remain available even without the optional cache.
         }
       }
-      d.name = receipt['product_name'] as String? ?? '';
-      d.material = (receipt['materials'] as List? ?? []).join(', ');
-      d.size = receipt['dimensions'] as String? ?? '';
-      d.price = '${receipt['final_price_inr']}';
-      d.stock = '${receipt['stock_count']}';
-      d.materialCandidates.clear();
-      d.approvedRevision = d.revision;
+      candidate.name = receipt['product_name'] as String? ?? '';
+      candidate.material = (receipt['materials'] as List? ?? []).join(', ');
+      candidate.size = receipt['dimensions'] as String? ?? '';
+      candidate.price = '${receipt['final_price_inr']}';
+      candidate.stock = '${receipt['stock_count']}';
+      candidate.materialCandidates.clear();
+      candidate.approvedRevision = candidate.revision;
     }
-    await widget.store.save(d);
+    await widget.store.save(candidate);
+    original
+      ..revision = candidate.revision
+      ..approvedRevision = candidate.approvedRevision
+      ..connectedReceipt = candidate.connectedReceipt
+      ..approvedStudioThumbnail = candidate.approvedStudioThumbnail
+      ..name = candidate.name
+      ..material = candidate.material
+      ..size = candidate.size
+      ..price = candidate.price
+      ..stock = candidate.stock;
+    original.materialCandidates
+      ..clear()
+      ..addAll(candidate.materialCandidates);
+    if (mounted) setState(() => _receiptSaved = true);
   }
+
+  /// Retry the existing server receipt locally without another approval request.
+  Future<void> _retryReceiptCache() async {
+    if (_busy || _receiptSaved) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await _cacheReceipt(Map<String, dynamic>.from(_state!['receipt'] as Map));
+    } catch (_) {
+      if (mounted) setState(() => _error = _localSaveError);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Explain the distinct server and phone states when device persistence fails.
+  String get _localSaveError => t(
+    'The server approved your product, but this phone could not save a copy. Try saving again.',
+    'सर्वर ने उत्पाद की पुष्टि की, लेकिन फोन पर प्रति सहेजी नहीं गई। फिर सहेजें।',
+    'सर्व्हरने उत्पादनाची पुष्टी केली, पण फोनवर प्रत जतन झाली नाही. पुन्हा जतन करा.',
+  );
 
   Future<void> _answer(Map<String, dynamic> answers) =>
       _run(() => widget.api.answer(id, _state!['revision'] as int, answers));
@@ -360,10 +402,18 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
           ),
         ),
         _summary(Map<String, dynamic>.from(state['receipt'] as Map)),
-        FilledButton(
-          onPressed: _busy ? null : () => Navigator.pop(context, false),
-          child: Text(t('Done', 'पूर्ण', 'पूर्ण')),
-        ),
+        if (_receiptSaved)
+          FilledButton(
+            onPressed: _busy ? null : () => Navigator.pop(context, false),
+            child: Text(t('Done', 'पूर्ण', 'पूर्ण')),
+          )
+        else
+          FilledButton(
+            onPressed: _busy ? null : _retryReceiptCache,
+            child: Text(
+              t('Save on this phone', 'फोन पर सहेजें', 'फोनवर जतन करा'),
+            ),
+          ),
       ];
     }
     final question = Map<String, dynamic>.from(state['question'] as Map? ?? {});
@@ -547,41 +597,51 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
   ]);
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: cream,
-    appBar: AppBar(
+  Widget build(BuildContext context) => PopScope(
+    // Do not let the parent edit or save the old draft while its receipt is
+    // being committed. Ordinary processing remains resumable and escapable.
+    canPop: !(_busy && _state?['status'] == 'APPROVED_LOCAL'),
+    child: Scaffold(
       backgroundColor: cream,
-      foregroundColor: ink,
-      title: Text(t('Product listing', 'उत्पाद सूची', 'उत्पादन नोंद')),
-    ),
-    body: SafeArea(
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 600),
-          child: ListView(
-            key: ValueKey((_state?['revision'], _state?['status'], _editGroup)),
-            padding: const EdgeInsets.all(18),
-            children: [
-              if (_error != null)
-                _card([
-                  Text(_error!, style: const TextStyle(color: Colors.red)),
-                  TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () => _run(
-                            () => widget.api.startOrResume(
-                              widget.draft,
-                              widget.copy.language,
-                            ),
-                          ),
-                    child: Text(
-                      t('Refresh / reconnect', 'फिर जोड़ें', 'पुन्हा जोडा'),
-                    ),
-                  ),
-                ]),
-              if (_busy && _state != null) const LinearProgressIndicator(),
-              ..._body(),
-            ],
+      appBar: AppBar(
+        backgroundColor: cream,
+        foregroundColor: ink,
+        title: Text(t('Product listing', 'उत्पाद सूची', 'उत्पादन नोंद')),
+      ),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: ListView(
+              key: ValueKey((
+                _state?['revision'],
+                _state?['status'],
+                _editGroup,
+              )),
+              padding: const EdgeInsets.all(18),
+              children: [
+                if (_error != null)
+                  _card([
+                    Text(_error!, style: const TextStyle(color: Colors.red)),
+                    if (_state?['status'] != 'APPROVED_LOCAL')
+                      TextButton(
+                        onPressed: _busy
+                            ? null
+                            : () => _run(
+                                () => widget.api.startOrResume(
+                                  widget.draft,
+                                  widget.copy.language,
+                                ),
+                              ),
+                        child: Text(
+                          t('Refresh / reconnect', 'फिर जोड़ें', 'पुन्हा जोडा'),
+                        ),
+                      ),
+                  ]),
+                if (_busy && _state != null) const LinearProgressIndicator(),
+                ..._body(),
+              ],
+            ),
           ),
         ),
       ),

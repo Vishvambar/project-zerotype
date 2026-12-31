@@ -8,7 +8,29 @@
 
 ---
 
-## Completed
+## Artisan pilot completion gates (current feature branch, 31 Dec 2026)
+
+The section below titled "Completed" describes the preserved original application,
+not the active artisan integration branch. Actual pilot work is based on the
+Capture → Story → Review → Confirm workflow, an opt-in private AI session, and
+read-only approved snapshots. The current pilot does not publish to ONDC or
+receive live orders or payments.
+
+| CPU workstream | Acceptance condition | External dependency |
+| --- | --- | --- |
+| Draft and receipt lifecycle | No false saved state; retries preserve original media, exact revision, and approval | Physical storage/device behavior remains to be tested |
+| Products workspace | Seller can identify drafts vs approved snapshots, search/filter, explicitly manage local lifecycle without modifying approved evidence | Agree edit/retire semantics before integrating partner catalogue |
+| Accessible language and story | English, Hindi, Marathi labels, readable layout and meaningful error/action, story remains optional and original | Consented seller usability sessions/native-language feedback |
+| Seller profile/readiness | Explain data purpose, indicate missing prerequisites, never collect KYC or payout credentials unnecessarily in a preview | Partner role/verified onboarding requirements |
+| Orders and earnings | Honest disconnected/retry states; build typed local fixture-backed presentation only when mock adapter scope is agreed | Live orders, logistics, settlement and dispute APIs require partner/network access |
+| Integration contract | Test fake partner adapter for idempotency, status distinction, replay and consent; do not claim network certification | ONDC partner decision, sandbox access, legal/compliance and certification |
+
+Each milestone must include reproducible checks and assumptions reviewed against
+actual source, not only the original design. GPU inference quality, camera device
+behavior, seller acceptance and real network transactions are separate release
+gates. No APK build or push is needed for a CPU sprint.
+
+## Completed (original application reference)
 
 - **Core Mobile Workflow (`lib/`)**:
   - 23-language onboarding (`LanguageSelectionScreen`) with Single Language and Bilingual display modes.
