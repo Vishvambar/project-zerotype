@@ -14,10 +14,10 @@ const VOICE_EXTS=new Set([".wav",".m4a",".ogg",".mp3"]);
 const PARTNER_IMAGE_MIME=new Set(["image/png","image/jpeg","image/webp"]);
 type Config={projectUrl:string;publishableKey:string;serviceKey:string;ai:AiConfig};
 type Scope={userId:string;authorization:string};
-type SupabaseRpcName="bzs_trusted_intake_admit"|"bzs_trusted_receipt_import"|"bzs_trusted_media_plan"|"bzs_trusted_media_finalize"|"bzs_trusted_partner_asset"|"bzs_trusted_raw_plan"|"bzs_trusted_raw_finalize";
+type SupabaseRpcName="bzs_trusted_privacy_check"|"bzs_trusted_intake_admit"|"bzs_trusted_receipt_import"|"bzs_trusted_media_plan"|"bzs_trusted_media_finalize"|"bzs_trusted_partner_asset"|"bzs_trusted_raw_plan"|"bzs_trusted_raw_finalize";
 const SAFE_ERRORS:Record<string,number>={
  SELLER_AUTH_REQUIRED:401,NOT_FOUND_OR_NOT_AUTHORIZED:404,RECEIPT_NOT_AUTHORIZED:404,PRODUCT_NOT_FOUND:404,
- AI_LISTING_NOT_AUTHORIZED:404,ASSET_NOT_FOUND:404,ASSET_NOT_AUTHORIZED:404,
+ AI_LISTING_NOT_AUTHORIZED:404,ASSET_NOT_FOUND:404,ASSET_NOT_AUTHORIZED:404,AI_CONSENT_WITHDRAWN:409,
  INVALID_COMMAND:422,INVALID_INTAKE:422,INVALID_INTAKE_FILE:422,UNSUPPORTED_INTAKE_FILE:422,INTAKE_NOTICE_REQUIRED:422,
  INVALID_APPROVED_RECEIPT:422,INVALID_PREPARED_IMAGE:422,
  IDEMPOTENCY_CONFLICT:409,STALE_REVISION:409,RECEIPT_REVISION_MISMATCH:409,
@@ -122,6 +122,10 @@ function createBridgeOperation(config:Config,transport:typeof fetch){
   return data;
  }
  async function identify(scope:Scope):Promise<string>{return seller((await rpc("bzs_me",{},scope.authorization)).seller_id);}
+ async function checkConsent(scope:Scope,owner:string,sid:string){
+  const check=await rpc("bzs_trusted_privacy_check",{p_user:scope.userId,p_session:sid});
+  if(check.seller_id!==owner||check.allowed!==true)throw new BridgeFault(409,"AI_CONSENT_WITHDRAWN");
+ }
  function storageUrl(bucket:string,path:string,read:boolean){
   if(![RAW_BUCKET,PREPARED_BUCKET].includes(bucket)||!/^([A-Za-z0-9_-]{1,80})\/[0-9a-f-]{36}\/(?:[0-3]|[0-9a-f]{64})\/[0-9a-f]{64}$/.test(path))
    throw new BridgeFault(502,"INVALID_STORAGE_SCOPE");
@@ -162,6 +166,7 @@ function createBridgeOperation(config:Config,transport:typeof fetch){
    const item=plainObject(plan.files.find(v=>v?.slot===f.slot));
    const expectedPath=owner+"/"+sid+"/"+f.slot+"/"+f.sha256;
    if(item.object_key!==expectedPath||item.sha256!==f.sha256||item.bytes!==f.bytes)throw new BridgeFault(502,"SUPABASE_INVALID_RESPONSE");
+   await checkConsent(scope,owner,sid);
    await immutableUpload(RAW_BUCKET,expectedPath,f.sha256,"application/octet-stream",new Uint8Array(await f.file.arrayBuffer()));
   }
   const done=await rpc("bzs_trusted_raw_finalize",{p_user:scope.userId,p_session:sid,p_attempt:attempt});
@@ -170,34 +175,38 @@ function createBridgeOperation(config:Config,transport:typeof fetch){
  async function handleListing(request:Request,scope:Scope,parts:string[],query:URLSearchParams){
   const owner=await identify(scope);const [,sidRaw,action]=parts;
   if(parts.length===1&&request.method==="POST"&&!query.size){
-   const input=await parseIntake(request);await archiveRaw(scope,owner,input);
-   return json(await ai.sessionView(owner,input.sid,-1,"session:create",input.form),202);
+   const input=await parseIntake(request);await checkConsent(scope,owner,input.sid);await archiveRaw(scope,owner,input);
+   await checkConsent(scope,owner,input.sid);
+   const result=await ai.sessionView(owner,input.sid,-1,"session:create",input.form);await checkConsent(scope,owner,input.sid);
+   return json(result,202);
   }
-  const sid=session(sidRaw);
-  if(parts.length===2&&request.method==="GET"&&!query.size)
-   return json(await ai.sessionView(owner,sid,-1,"session:read"));
+  const sid=session(sidRaw);await checkConsent(scope,owner,sid);
+  if(parts.length===2&&request.method==="GET"&&!query.size){
+   const result=await ai.sessionView(owner,sid,-1,"session:read");await checkConsent(scope,owner,sid);return json(result);
+  }
   if(parts.length===3&&action==="prepared-image"&&request.method==="GET"){
    const rev=query.get("expected_revision");
    if(query.size!==1||rev===null||!/^(0|[1-9][0-9]*)$/.test(rev))throw new BridgeFault(422,"INVALID_LISTING_SCOPE");
-   const image=await ai.image(owner,sid,revision(Number(rev)));return responseImage(image.bytes,image.mime);
+   const image=await ai.image(owner,sid,revision(Number(rev)));await checkConsent(scope,owner,sid);return responseImage(image.bytes,image.mime);
   }
   if(parts.length!==3||query.size)throw new BridgeFault(404,"NOT_FOUND");
   const body=await readJson(request);const rev=revision(body.expected_revision);
   if(action==="answers"&&request.method==="PATCH"){
    exactKeys(body,["expected_revision","answers"]);object(body.answers);
-   return json(await ai.sessionView(owner,sid,rev,"session:answer",body));
+   const result=await ai.sessionView(owner,sid,rev,"session:answer",body);await checkConsent(scope,owner,sid);return json(result);
   }
   if(action==="retry"&&request.method==="POST"){
    exactKeys(body,["expected_revision","skip_voice"]);
    if(body.skip_voice!==undefined&&typeof body.skip_voice!=="boolean")throw new BridgeFault(422,"INVALID_COMMAND");
    const admitted=await rpc("bzs_trusted_intake_admit",{p_user:scope.userId,p_session:sid,p_kind:"retry",p_details:{}});
    if(admitted.seller_id!==owner)throw new BridgeFault(401,"SELLER_AUTH_REQUIRED");
-   return json(await ai.sessionView(owner,sid,rev,"session:retry",{expected_revision:rev,skip_voice:body.skip_voice??false}),202);
+   await checkConsent(scope,owner,sid);
+   const result=await ai.sessionView(owner,sid,rev,"session:retry",{expected_revision:rev,skip_voice:body.skip_voice??false});await checkConsent(scope,owner,sid);return json(result,202);
   }
   if(action==="approve"&&request.method==="POST"){
    exactKeys(body,["expected_revision","studio_reviewed"]);
    if(body.studio_reviewed!==undefined&&typeof body.studio_reviewed!=="boolean")throw new BridgeFault(422,"INVALID_COMMAND");
-   return json(await ai.sessionView(owner,sid,rev,"session:approve",{expected_revision:rev,studio_reviewed:body.studio_reviewed??false}));
+   const result=await ai.sessionView(owner,sid,rev,"session:approve",{expected_revision:rev,studio_reviewed:body.studio_reviewed??false});await checkConsent(scope,owner,sid);return json(result);
   }
   throw new BridgeFault(404,"NOT_FOUND");
  }
@@ -225,7 +234,7 @@ function createBridgeOperation(config:Config,transport:typeof fetch){
    const owner=await identify(scope);const command=key(request);const body=await readJson(request);
    if(a==="catalogue"&&b==="import"){
     exactKeys(body,["session_id","session_revision"]);
-    const sid=session(body.session_id),rev=revision(body.session_revision);const receipt=await ai.receipt(owner,sid,rev);
+    const sid=session(body.session_id),rev=revision(body.session_revision);await checkConsent(scope,owner,sid);const receipt=await ai.receipt(owner,sid,rev);
     return json(await rpc("bzs_trusted_receipt_import",{p_user:scope.userId,p_session:sid,p_revision:rev,p_key:command,p_raw_receipt:receipt.raw}));
    }
    if(a==="catalogue"&&c==="prepare-media"){
@@ -236,12 +245,12 @@ function createBridgeOperation(config:Config,transport:typeof fetch){
     const sid=session(plan.session_id),rev=revision(plan.source_revision),receiptHash=compareHash(plan.receipt_hash),expectedSha=compareHash(plan.expected_sha),journal=userId(plan.journal_id);
     const expectedPath=owner+"/"+sid+"/"+receiptHash+"/"+expectedSha;
     if(plan.object_key!==expectedPath)throw new BridgeFault(502,"INVALID_STORAGE_SCOPE");
-    const receipt=await ai.receipt(owner,sid,rev);
+    await checkConsent(scope,owner,sid);const receipt=await ai.receipt(owner,sid,rev);
     checkReceipt(receipt.data,owner,sid,rev);
     if(receipt.hash!==receiptHash||receipt.data.studio_image_url!==plan.source_ref||receipt.data.studio_sha256!==expectedSha)
      throw new BridgeFault(409,"AI_RECEIPT_CHANGED");
-    const image=await ai.image(owner,sid,rev,expectedSha);
-    await immutableUpload(PREPARED_BUCKET,expectedPath,image.sha,image.mime,image.bytes);
+    await checkConsent(scope,owner,sid);const image=await ai.image(owner,sid,rev,expectedSha);
+    await checkConsent(scope,owner,sid);await immutableUpload(PREPARED_BUCKET,expectedPath,image.sha,image.mime,image.bytes);
     return json(await rpc("bzs_trusted_media_finalize",{p_user:scope.userId,p_catalog:catalog,p_expected:expected,p_key:command,p_journal:journal,p_sha:image.sha,p_mime:image.mime,p_width:image.width,p_height:image.height,p_validation:image.validation}));
    }
    throw new BridgeFault(404,"NOT_FOUND");

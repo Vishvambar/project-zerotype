@@ -162,3 +162,7 @@ The [simulator companion](simulator/README.md) lets an operator drive synthetic 
 ## Restore and live staging verification
 
 [Operator recovery runbook](ops/RECOVERY.md) covers separate database/Storage backups, aggregate-only metadata verification and the restore acceptance gates. [Read-only hosted smoke](ops/staging_smoke.py) is run only after authorized staging setup using existing synthetic identities; it does not create real catalogue/order records and never prints credentials. Neither script is a hosted deployment or proof of a completed restore.
+
+## Consent withdrawal (staged, not deployed)
+
+[Privacy withdrawal and evidence lifecycle](ops/PRIVACY.md) specifies what the new consent pause does and does not do. Actual data erasure, processor cancellation, retention policy, approved catalogue unlisting and backup handling are separate gates; no real evidence is deleted by the new workflow.

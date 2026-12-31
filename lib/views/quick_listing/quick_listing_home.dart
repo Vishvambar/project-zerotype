@@ -10,6 +10,7 @@ import '../../services/commerce_api.dart';
 import '../../services/merchant_session.dart';
 import '../commerce/commerce_panel.dart';
 import '../commerce/support_cases_screen.dart';
+import '../commerce/privacy_intake_screen.dart';
 import '../../controllers/language_controller.dart';
 import '../../controllers/seller_profile_controller.dart';
 import '../screens/language_selection_screen.dart';
@@ -216,6 +217,21 @@ class _QuickListingHomeState extends State<QuickListingHome> {
                 MaterialPageRoute<void>(
                   builder: (_) =>
                       SupportCasesScreen(api: _commerce!, copy: _copy),
+                ),
+              ),
+            ),
+          if (_commerce?.supportsPrivacyRequests == true)
+            IconButton(
+              tooltip: t(
+                'Privacy & data',
+                'गोपनीयता व डेटा',
+                'गोपनीयता व डेटा',
+              ),
+              icon: const Icon(Icons.privacy_tip_outlined),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      PrivacyIntakeScreen(api: _commerce!, copy: _copy),
                 ),
               ),
             ),

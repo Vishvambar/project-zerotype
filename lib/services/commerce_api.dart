@@ -596,6 +596,55 @@ class CommerceApi {
     return row;
   }
 
+  /// Privacy withdrawal is a staged Supabase contract, not a legacy pilot API.
+  bool get supportsPrivacyRequests => isSupabaseMerchantEndpoint(base);
+
+  static bool _sessionId(Object? value) =>
+      value is String &&
+      RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+          .hasMatch(value);
+
+  Future<List<Map<String, dynamic>>> privacyIntakes() async {
+    if (!supportsPrivacyRequests) {
+      throw const CommerceApiException('SERVICE_UNAVAILABLE');
+    }
+    final rows = await _list(['privacy']);
+    final seen = <String>{};
+    for (final row in rows) {
+      final status = row['status'];
+      final session = row['session_id'];
+      if (!_sessionId(session) ||
+          !seen.add(session as String) ||
+          row['first_authorized_at'] is! String ||
+          !const {'ACTIVE', 'PAUSED_PENDING_REVIEW'}.contains(status) ||
+          (status == 'PAUSED_PENDING_REVIEW' &&
+              (row['request_id'] is! String ||
+                  row['requested_at'] is! String)) ||
+          (status == 'ACTIVE' && row['request_id'] != null)) {
+        throw const CommerceApiException('INVALID_RESPONSE');
+      }
+    }
+    return rows;
+  }
+
+  /// Request consent withdrawal once. Does not claim deletion of evidence.
+  Future<Map<String, dynamic>> withdrawAiConsent(String sessionId) async {
+    if (!supportsPrivacyRequests || !_sessionId(sessionId)) {
+      throw const CommerceApiException('CHECK_INPUT');
+    }
+    final record = await _post(
+      ['privacy', 'withdraw'],
+      {'session_id': sessionId, 'confirmed': true},
+    );
+    if (record['session_id'] != sessionId ||
+        record['status'] != 'PAUSED_PENDING_REVIEW' ||
+        record['request_id'] is! String ||
+        record['requested_at'] is! String) {
+      throw const CommerceApiException('INVALID_RESPONSE');
+    }
+    return record;
+  }
+
   /// Owner closes the transport when the seller session ends.
   void close() => _client.close();
 }

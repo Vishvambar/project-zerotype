@@ -23,7 +23,7 @@ async function fixture(seed=true) {
   CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
     $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
   INSERT INTO auth.users VALUES ('${S1}'),('${S2}'),('${UNKNOWN}'),('${P1}'),('${P2}');`);
-  for (const f of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql','202612310013_simulator_guard.sql']) {
+  for (const f of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql','202612310013_simulator_guard.sql','20261231163152_privacy_intake_withdrawal.sql']) {
     await db.exec(await readFile(new URL('../migrations/'+f,import.meta.url),'utf8'));
   }
   if(seed) await db.exec(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1'),('s2','p2');
@@ -592,7 +592,7 @@ test('private raw archive is consent-bound and immutable across retries; only co
  await db.exec('RESET ROLE; SET ROLE service_role');
  const saved=await value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S1,AI_SESSION,a.attempt_id]);
  assert.equal(saved.phase,'ARCHIVED');assert.deepEqual(await value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S1,AI_SESSION,a.attempt_id]),saved);
- await assert.rejects(value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S2,AI_SESSION,a.attempt_id]),/INTAKE_NOTICE_REQUIRED/);
+ await assert.rejects(value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S2,AI_SESSION,a.attempt_id]),/AI_LISTING_NOT_AUTHORIZED/);
 });
 
 const SIM_S='66333333-3333-4333-8333-333333333333';
@@ -744,4 +744,42 @@ test('read-only recovery audit detects metadata loss, invalid receipt, orphan an
  UPDATE storage.buckets SET public=TRUE WHERE id='bzs-raw';`);
  const lost=await audit();assert.equal(lost.missing_prepared_metadata,1);assert.equal(lost.committed_media_without_binding,1);assert.equal(lost.private_bucket_count,1);assert.equal(lost.metadata_integrity_pass,false);
 
+});
+
+test('consent withdrawal is owner-scoped, durable, idempotent and blocks trusted new AI operations without deleting evidence',async t=>{
+ const db=await fixture();t.after(()=>db.close());
+ await db.exec('SET ROLE service_role');
+ const details={notice_version:'artisan-intake-v2-storage',language:'mr',photo_count:1,includes_story:true,includes_voice:false};
+ const admit=(kind='create',session=AI_SESSION,body=details)=>value(db,'SELECT bzs_trusted_intake_admit($1::uuid,$2,$3,$4::jsonb) AS value',[S1,session,kind,JSON.stringify(body)]);
+ const a=await admit();
+ const files=[{slot:0,kind:'photos',sha256:'a'.repeat(64),bytes:10,suffix:'.jpg'}];
+ const plan=()=>value(db,'SELECT bzs_trusted_raw_plan($1::uuid,$2,$3,$4,$5::jsonb) AS value',[S1,AI_SESSION,a.attempt_id,'Private seller story',JSON.stringify(files)]);
+ await plan();await importReceipt(db,'privacy-import',sourceReceipt);
+ await login(db,S2);
+ assert.deepEqual(await value(db,'SELECT bzs_intake_privacy_list() AS value'),[]);
+ await assert.rejects(value(db,'SELECT bzs_intake_privacy_withdraw($1,true) AS value',[AI_SESSION]),/AI_LISTING_NOT_AUTHORIZED/);
+ await login(db,S1);
+ const before=await value(db,'SELECT bzs_intake_privacy_list() AS value');
+ assert.equal(before[0].status,'ACTIVE');assert.equal(before[0].product_name,'Clay pot');assert.equal(before[0].story_text,undefined);
+ await assert.rejects(value(db,'SELECT bzs_intake_privacy_withdraw($1,false) AS value',[AI_SESSION]),/PRIVACY_CONFIRMATION_REQUIRED/);
+ const paused=await value(db,'SELECT bzs_intake_privacy_withdraw($1,true) AS value',[AI_SESSION]);
+ assert.equal(paused.status,'PAUSED_PENDING_REVIEW');assert.equal(paused.seller_id,'s1');
+ assert.deepEqual(await value(db,'SELECT bzs_intake_privacy_withdraw($1,true) AS value',[AI_SESSION]),paused);
+ const after=await value(db,'SELECT bzs_intake_privacy_list() AS value');assert.equal(after[0].request_id,paused.request_id);
+ assert.equal((await value(db,"SELECT bzs_get_product('new-pot') AS value")).name,'Clay pot');
+ await assert.rejects(value(db,'SELECT bzs_trusted_privacy_check($1::uuid,$2) AS value',[S1,AI_SESSION]),/permission denied/);
+ await login(db,P1);await assert.rejects(db.query('SELECT bzs_intake_privacy_list()'),/SELLER_AUTH_REQUIRED/);
+ await db.exec('RESET ROLE; SET ROLE service_role');
+ for(const run of [()=>admit(),()=>admit('retry',AI_SESSION,{}),plan,
+  ()=>value(db,'SELECT bzs_trusted_raw_finalize($1::uuid,$2,$3) AS value',[S1,AI_SESSION,a.attempt_id]),
+  ()=>importReceipt(db,'new-receipt',sourceReceipt),
+  ()=>value(db,"SELECT bzs_trusted_media_plan($1::uuid,'new-pot',1,'media') AS value",[S1]),
+  ()=>value(db,'SELECT bzs_trusted_privacy_check($1::uuid,$2) AS value',[S1,AI_SESSION])
+ ])await assert.rejects(run(),/AI_CONSENT_WITHDRAWN/);
+ await assert.rejects(db.query('SELECT bzs_private.bzs_trusted_intake_admit($1::uuid,$2,\'retry\',\'{}\')',[S1,AI_SESSION]),/permission denied/);
+ const fresh='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+ assert.equal((await admit('create',fresh,details)).seller_id,'s1'); // explicit, distinct session consent
+ await db.exec('RESET ROLE');
+ assert.equal((await value(db,"SELECT count(*)::int AS value FROM bzs_private.intake_objects")),1);
+ assert.equal((await value(db,"SELECT count(*)::int AS value FROM bzs_private.commerce_products WHERE catalog_id='new-pot'")),1);
 });

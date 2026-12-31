@@ -12,9 +12,14 @@ const merchantIntakeNotice = "artisan-intake-v1";
 const supabaseIntakeNotice = "artisan-intake-v2-storage";
 
 class ListingSessionException implements Exception {
-  const ListingSessionException(this.status, this.message);
+  const ListingSessionException(
+    this.status,
+    this.message, {
+    this.consentWithdrawn = false,
+  });
   final int status;
   final String message;
+  final bool consentWithdrawn;
   @override
   String toString() => message;
 }
@@ -129,6 +134,20 @@ class ListingSessionApi {
 
   Map<String, dynamic> _decode(http.Response response, String sessionId) {
     if (response.statusCode != 200 && response.statusCode != 202) {
+      // Interpret only the exact allowlisted privacy code, never raw server text.
+      if (isSupabaseMerchant && response.statusCode == 409) {
+        Object? body;
+        try {
+          body = jsonDecode(response.body);
+        } catch (_) {}
+        if (body is Map && body['detail'] == 'AI_CONSENT_WITHDRAWN') {
+          throw const ListingSessionException(
+            409,
+            'AI consent has been withdrawn for this listing.',
+            consentWithdrawn: true,
+          );
+        }
+      }
       // Avoid displaying untrusted server error text, stack traces or private paths.
       throw ListingSessionException(
         response.statusCode,

@@ -46,7 +46,7 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
  $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
  INSERT INTO auth.users VALUES ('${S}'),('${P}');`);
- for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql','202612310013_simulator_guard.sql']) {
+ for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql','202612310013_simulator_guard.sql','20261231163152_privacy_intake_withdrawal.sql']) {
   await setup.query(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
  }
  await setup.query(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1');
@@ -160,6 +160,15 @@ test('native PostgreSQL: eight concurrent partner reservations, stable replay an
  const audit=(await setup.query(auditSql)).rows[0];
  assert.equal(audit.metadata_integrity_pass,true,JSON.stringify(audit));
  assert.equal(audit.reservation_mismatches,0);
+ // Consent withdrawal must work on native PostgreSQL too. The receipt is
+ // already approved and remains readable; new AI processing is blocked.
+ const withdrawal=(await seller.query("SELECT bzs_intake_privacy_withdraw($1,true) AS value",[session])).rows[0].value;
+ assert.equal(withdrawal.status,'PAUSED_PENDING_REVIEW');
+ assert.deepEqual((await seller.query("SELECT bzs_intake_privacy_withdraw($1,true) AS value",[session])).rows[0].value,withdrawal);
+ await assert.rejects(workers[0].query("SELECT bzs_trusted_privacy_check($1::uuid,$2)",[S,session]),/AI_CONSENT_WITHDRAWN/);
+ await assert.rejects(workers[0].query("SELECT bzs_trusted_intake_admit($1::uuid,$2,'retry','{}')",[S,session]),/AI_CONSENT_WITHDRAWN/);
+ assert.equal((await seller.query("SELECT bzs_get_product('native-new') AS value")).rows[0].value.catalog_id,'native-new');
+
 
 
 

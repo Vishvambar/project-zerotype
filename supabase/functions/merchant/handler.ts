@@ -37,6 +37,7 @@ const ERRORS: Record<string, number> = {
   ORDER_NOT_READY_FOR_STATEMENT: 409, STALE_STATEMENT_REVISION: 409, STATEMENT_REFERENCE_CONFLICT: 409,
   SUPPORT_CASE_NOT_FOUND: 404, INVALID_SUPPORT_REQUEST: 422, INVALID_SUPPORT_NOTE: 422, INVALID_SUPPORT_REFERENCE: 422,
   SUPPORT_CASE_CLOSED: 409, INVALID_SUPPORT_TRANSITION: 409, INVALID_RECONCILIATION_WINDOW: 422,
+  PRIVACY_CONFIRMATION_REQUIRED: 422, AI_LISTING_NOT_AUTHORIZED: 404, AI_CONSENT_WITHDRAWN: 409,
 };
 class InputError extends Error {
   readonly status: number;
@@ -131,6 +132,7 @@ async function route(request: Request): Promise<Rpc> {
     if (a==="earnings"&&n===1)return {name:"bzs_earnings",args:{}};
     if (a==="orders"&&n===3&&c==="statements")return {name:"bzs_seller_statements",args:{p_order:b}};
     if (a==="partners"&&c==="orders"&&n===5&&e==="statements")return {name:"bzs_partner_statements",args:{p_seller:b,p_order:d}};
+    if (a === "privacy" && n === 1) return {name:"bzs_intake_privacy_list",args:{}};
     if (a === "me" && n === 1) return {name:"bzs_me",args:{}};
     if (a === "catalogue" && n === 1) return {name:"bzs_catalogue",args:{}};
     if (a === "catalogue" && n === 2) return {name:"bzs_get_product",args:{p_catalog:b}};
@@ -149,6 +151,10 @@ async function route(request: Request): Promise<Rpc> {
     return {name:"bzs_ack_event",args:{p_seller:b,p_event:d,p_key:key}};
   }
   const {key,body}=await commandInput(request);
+  if(a==="privacy"&&n===2&&b==="withdraw"){
+    if(Object.keys(body).length!==2||typeof body.session_id!=="string"||typeof body.confirmed!=="boolean")throw new InputError(422,"INVALID_COMMAND");
+    return {name:"bzs_intake_privacy_withdraw",args:{p_session:id(body.session_id),p_confirmed:body.confirmed}};
+  }
   if(a==="support"&&n===1)return {name:"bzs_support_open",args:{p_key:key,p_body:body}};
   if(a==="support"&&n===3&&c==="action")return {name:"bzs_support_action",args:{p_case:b,p_key:key,p_body:body}};
   if(a==="partners"&&c==="support"&&n===5&&e==="action")return {name:"bzs_partner_support_action",args:{p_seller:b,p_case:d,p_key:key,p_body:body}};

@@ -177,3 +177,33 @@ test("invalid consent, upload failure and rejected auth never send intake to AI"
  await success(f.handle,req("listing-sessions",intake()),202);
  assert.equal(f.calls.filter(c=>c.origin===AI).length,1);
 });
+
+test("seller privacy withdrawal prevents further AI calls, leaves archived evidence pending review",async t=>{
+ const f=await fixture();t.after(()=>f.db.close());
+ await success(f.handle,req("listing-sessions",intake()),202);
+ const pri=await (await success(f.handle,req("commerce/privacy"))).json();
+ assert.equal(pri[0].status,"ACTIVE");assert.equal(pri[0].session_id,SID);
+ const denied=await f.handle(req("commerce/privacy/withdraw",{session_id:SID,confirmed:true},"tok2","foreign"));
+ assert.equal(denied.status,404);
+ const noConfirm=await f.handle(req("commerce/privacy/withdraw",{session_id:SID,confirmed:false},"tok1","no-confirm"));
+ assert.equal(noConfirm.status,422);
+ const paused=await (await success(f.handle,req("commerce/privacy/withdraw",{session_id:SID,confirmed:true},"tok1","withdraw"))).json();
+ assert.equal(paused.status,"PAUSED_PENDING_REVIEW");
+ const callsBefore=f.calls.filter(c=>c.origin===AI).length;
+ for(const request of [
+  req("listing-sessions",intake()),
+  req("listing-sessions/"+SID),
+  req("listing-sessions/"+SID+"/prepared-image?expected_revision=1"),
+  req("listing-sessions/"+SID+"/answers",{expected_revision:1,answers:{}},"tok1","answer","PATCH"),
+  req("listing-sessions/"+SID+"/retry",{expected_revision:1,skip_voice:true}),
+  req("listing-sessions/"+SID+"/approve",{expected_revision:1,studio_reviewed:true}),
+  req("commerce/catalogue/import",{session_id:SID,session_revision:2},"tok1","import")
+ ]){
+  const response=await f.handle(request);
+  assert.equal(response.status,409);
+  assert.equal((await response.json()).detail,"AI_CONSENT_WITHDRAWN");
+ }
+ assert.equal(f.calls.filter(c=>c.origin===AI).length,callsBefore);
+ assert.equal(f.files.size,2);
+ assert.equal((await (await success(f.handle,req("commerce/privacy"))).json())[0].status,"PAUSED_PENDING_REVIEW");
+});

@@ -80,6 +80,47 @@ void main() {
   );
 
   testWidgets(
+    'withdrawn session never reconnects, polls or sends new AI intake',
+    (tester) async {
+      final draft = ListingDraft()
+        ..connectedSessionId = 'e5a71103-2095-4d09-b90a-c5ba5c88fc8f';
+      var requests = 0;
+      final api = ListingSessionApi.authenticated(
+        'https://fixture.supabase.co/functions/v1/merchant',
+        sellerScope: 's1',
+        credentialProvider: () async => const CommerceCredential(
+          's1',
+          'fixture',
+          publishableKey: 'sb_publishable_fixture',
+        ),
+        client: MockClient((r) async {
+          requests++;
+          expect(r.method, 'GET');
+          return http.Response('{"detail":"AI_CONSENT_WITHDRAWN"}', 409);
+        }),
+      );
+      addTearDown(api.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectedListingScreen(
+            api: api,
+            draft: draft,
+            store: ListingStore(),
+            copy: const QuickCopy('en'),
+            intakeConfirmed: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('You withdrew AI consent'), findsOneWidget);
+      expect(find.text('Refresh / reconnect'), findsNothing);
+      await tester.pump(const Duration(seconds: 15));
+      expect(requests, 1);
+      expect(draft.connectedSessionId, 'e5a71103-2095-4d09-b90a-c5ba5c88fc8f');
+    },
+  );
+
+  testWidgets(
     'merchant intake cancel sends nothing, confirmation permits resume',
     (tester) async {
       const id = 'e5a71103-2095-4d09-b90a-c5ba5c88fc8f';

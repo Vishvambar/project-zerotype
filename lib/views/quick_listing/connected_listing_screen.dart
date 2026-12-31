@@ -37,6 +37,7 @@ class ConnectedListingScreen extends StatefulWidget {
 class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
   Map<String, dynamic>? _state;
   bool _busy = true;
+  bool _consentWithdrawn = false;
   String? _error;
   String? _editGroup;
   bool _studioLoaded = false;
@@ -82,6 +83,7 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
     Future<Map<String, dynamic>> Function() operation, {
     bool silent = false,
   }) async {
+    if (_consentWithdrawn) return;
     _poll?.cancel();
     if (!silent && mounted) {
       setState(() {
@@ -108,7 +110,20 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
         );
       }
     } on ListingSessionException catch (error) {
-      if (mounted) {
+      if (mounted && error.consentWithdrawn) {
+        setState(() {
+          _consentWithdrawn = true;
+          _state = null;
+          _studioLoaded = false;
+          _studioFuture = null;
+          _studioPath = null;
+          _error = t(
+            'You withdrew AI consent for this listing. New AI processing is blocked. Check Privacy & data for the request status.',
+            'इस लिस्टिंग की AI सहमति वापस ली गई है। नई AI प्रक्रिया रुकी है। स्थिति के लिए गोपनीयता व डेटा देखें।',
+            'या लिस्टिंगची AI संमती मागे घेतली आहे. नवीन AI प्रक्रिया थांबवली आहे. स्थितीसाठी गोपनीयता व डेटा पहा.',
+          );
+        });
+      } else if (mounted) {
         setState(
           () => _error = error.status == 429
               ? t(
@@ -639,7 +654,8 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
                 if (_error != null)
                   _card([
                     Text(_error!, style: const TextStyle(color: Colors.red)),
-                    if (_state?['status'] != 'APPROVED_LOCAL')
+                    if (!_consentWithdrawn &&
+                        _state?['status'] != 'APPROVED_LOCAL')
                       TextButton(
                         onPressed: _busy
                             ? null
@@ -656,7 +672,7 @@ class _ConnectedListingScreenState extends State<ConnectedListingScreen> {
                       ),
                   ]),
                 if (_busy && _state != null) const LinearProgressIndicator(),
-                ..._body(),
+                if (!_consentWithdrawn) ..._body(),
               ],
             ),
           ),
