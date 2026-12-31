@@ -1,0 +1,67 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+
+// This test deliberately supports only a disposable local CI PostgreSQL server.
+// It never reads a production DSN, project URL, or personal credentials.
+const enabled = process.env.BZS_LOCAL_PG_TEST === '1';
+const password = process.env.BZS_LOCAL_PG_PASSWORD;
+const P='44444444-4444-4444-8444-444444444444';
+const S='11111111-1111-4111-8111-111111111111';
+const database='bzs_ci_'+randomUUID().replaceAll('-','');
+
+async function connect(dbname) {
+ const c=new pg.Client({host:'127.0.0.1',port:5432,user:'postgres',database:dbname,password,connectionTimeoutMillis:5000,statement_timeout:15000});
+ await c.connect();return c;
+}
+async function setUser(c,user) {
+ await c.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[user]);
+ await c.query('SET ROLE authenticated');
+}
+async function reserve(c,key,order,qty=1) {
+ return (await c.query("SELECT bzs_reserve_order('s1',$1,$2::jsonb) AS value",[key,JSON.stringify({order_id:order,lines:[{catalog_id:'pot',quantity:qty,unit_price_paise:15025}]})])).rows[0].value;
+}
+
+test('native PostgreSQL: eight concurrent partner reservations, stable replay and stock protection',{skip:!enabled,timeout:60000},async t=>{
+ assert.ok(password,'local fixture password is required');
+ const admin=await connect('postgres');
+ await admin.query("DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF; IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF; END $$;");
+ await admin.query('CREATE DATABASE '+database);
+ const connections=[];
+ t.after(async()=>{
+  await Promise.allSettled(connections.map(c=>c.end()));
+  // Exclusively the random database created above; never remove a pre-existing project.
+  try { await admin.query('DROP DATABASE '+database+' WITH (FORCE)'); } finally { await admin.end(); }
+ });
+ const setup=await connect(database);connections.push(setup);
+ await setup.query(`CREATE SCHEMA auth; CREATE TABLE auth.users(id UUID PRIMARY KEY);
+ CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
+ $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
+ INSERT INTO auth.users VALUES ('${S}'),('${P}');`);
+ for (const file of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql']) {
+  await setup.query(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
+ }
+ await setup.query(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1');
+ INSERT INTO bzs_private.seller_principals(user_id,seller_id) VALUES ('${S}','s1');
+ INSERT INTO bzs_private.partner_principals(user_id,partner_id) VALUES ('${P}','p1');
+ INSERT INTO bzs_private.commerce_products(seller_id,catalog_id,partner_id,receipt_json,receipt_hash,source_session_id,source_revision,draft_version,name,description,category,domain_code,unit_price_paise,on_hand,status,external_id)
+ VALUES('s1','pot','p1','{"final_price_inr":150.25}','hash','session',3,4,'Clay pot','Handmade','Pottery','ONDC:RET16',15025,1,'VISIBLE','ext');`);
+ const workers=await Promise.all(Array.from({length:8},()=>connect(database)));connections.push(...workers);
+ await Promise.all(workers.map(c=>setUser(c,P)));
+ const results=await Promise.allSettled(workers.map((c,i)=>reserve(c,'cmd'+i,'order'+i)));
+ const successes=results.filter(x=>x.status==='fulfilled');
+ assert.equal(successes.length,1);
+ for(const r of results.filter(x=>x.status==='rejected')) assert.match(r.reason.message,/INSUFFICIENT_STOCK/);
+ const win=results.findIndex(r=>r.status==='fulfilled');
+ const replay=await Promise.all(workers.map(c=>reserve(c,'cmd'+win,'order'+win)));
+ for(const r of replay) assert.deepEqual(r,successes[0].value);
+ const counts=(await setup.query(`SELECT (SELECT count(*) FROM bzs_private.commerce_orders)::int AS orders,
+ (SELECT count(*) FROM bzs_private.commerce_commands)::int AS commands,
+ (SELECT count(*) FROM bzs_private.commerce_outbox)::int AS events,
+ (SELECT reserved FROM bzs_private.commerce_products)::int AS reserved`)).rows[0];
+ assert.deepEqual(counts,{orders:1,commands:1,events:1,reserved:1});
+ const seller=await connect(database);connections.push(seller);await setUser(seller,S);
+ await assert.rejects(seller.query("SELECT bzs_catalogue_command('pot','lower','stock','{\"expected_revision\":2,\"on_hand\":0}'::jsonb)"),/STOCK_BELOW_RESERVED/);
+});

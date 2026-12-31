@@ -1,0 +1,41 @@
+name: Supabase staged migration checks
+on:
+  push:
+    branches: [feat/artisan-listing-integration]
+    paths: ['supabase/**', '.github/workflows/supabase-migration-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sql-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: bzs_local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    defaults:
+      run:
+        working-directory: supabase/tests
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - name: Real PostgreSQL concurrent transaction test (synthetic local service only)
+        run: node --test native-concurrency.test.mjs
+        env:
+          BZS_LOCAL_PG_TEST: '1'
+          BZS_LOCAL_PG_PASSWORD: bzs_local_ci_only

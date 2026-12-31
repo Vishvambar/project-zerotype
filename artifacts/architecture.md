@@ -11,6 +11,17 @@
 
 ---
 
+## Current migration direction (31 Dec 2026)
+
+The owner selected **Supabase-only merchant infrastructure**: Supabase Auth,
+PostgreSQL transactional functions, private Storage and TypeScript Edge
+Functions; Kaggle remains AI testing only. The tested FastAPI/SQLite gateway
+is the behavior reference and rollback, not the target permanent commerce
+host. Initial isolated schema and scoped catalogue/reservation RPCs are
+implemented in [Supabase staging](../supabase/README.md). They are not deployed
+or wired to the APK. Full lifecycle parity, AI receipt/media bridge, mobile
+Auth, real Supabase integration, privacy and ONDC sandbox remain release gates.
+
 ## 1. Core Paradigm: Strict Modality Partitioning
 
 BazaarSetu segments data acquisition by input modality across three coordinated services:
