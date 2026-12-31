@@ -142,7 +142,7 @@ def price_to_paise(value: float) -> int:
     return int(amount)
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 BASE_SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS commerce_metadata(schema_version INTEGER NOT NULL CHECK(schema_version=1));
 CREATE TABLE IF NOT EXISTS commerce_enrollments(seller_id TEXT PRIMARY KEY, partner_id TEXT NOT NULL);
@@ -221,10 +221,36 @@ CREATE TABLE IF NOT EXISTS commerce_return_lines(
  FOREIGN KEY(seller_id,order_id,catalog_id) REFERENCES commerce_order_lines(seller_id,order_id,catalog_id)
 );
 """
+CANCEL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS commerce_cancel_cases(
+ seller_id TEXT NOT NULL, order_id TEXT NOT NULL, case_id TEXT NOT NULL, partner_id TEXT NOT NULL,
+ initiator TEXT NOT NULL CHECK(initiator IN ('seller','partner')),
+ state TEXT NOT NULL CHECK(state IN ('REQUESTED','CONFIRMED','REJECTED')),
+ reason TEXT NOT NULL, resolution_reason TEXT, revision INTEGER NOT NULL DEFAULT 1,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ PRIMARY KEY(seller_id,order_id,case_id),
+ FOREIGN KEY(seller_id,order_id) REFERENCES commerce_orders(seller_id,order_id)
+);
+CREATE TABLE IF NOT EXISTS commerce_cancel_lines(
+ seller_id TEXT NOT NULL, order_id TEXT NOT NULL, case_id TEXT NOT NULL, catalog_id TEXT NOT NULL,
+ quantity INTEGER NOT NULL CHECK(quantity>0),
+ PRIMARY KEY(seller_id,order_id,case_id,catalog_id),
+ FOREIGN KEY(seller_id,order_id,case_id) REFERENCES commerce_cancel_cases(seller_id,order_id,case_id),
+ FOREIGN KEY(seller_id,order_id,catalog_id) REFERENCES commerce_order_lines(seller_id,order_id,catalog_id)
+);
+"""
 SCHEMA = (
-    BASE_SCHEMA_V1.replace("CHECK(schema_version=1)", "CHECK(schema_version=2)")
+    BASE_SCHEMA_V1.replace("CHECK(schema_version=1)", "CHECK(schema_version=3)")
     + RETURN_SCHEMA
+    + CANCEL_SCHEMA
 )
+
+
+class CancelLine(StrictModel):
+    """Pre-handoff item quantity, not a refund or an invented stock count."""
+
+    catalog_id: ID
+    quantity: PositiveQty
 
 
 class ReturnLine(StrictModel):
@@ -273,8 +299,8 @@ class CommerceStore:
                         "SELECT schema_version FROM commerce_metadata"
                     )
                 ]
-                if versions == [1]:
-                    self._migrate_v1(db)
+                if versions in ([1], [2]):
+                    self._migrate_to_current(db)
                 elif versions != [SCHEMA_VERSION]:
                     raise CommerceError("COMMERCE_SCHEMA_MIGRATION_REQUIRED")
             db.execute("PRAGMA journal_mode=WAL")
@@ -283,7 +309,7 @@ class CommerceStore:
                 db.executescript(
                     "BEGIN IMMEDIATE;"
                     + SCHEMA
-                    + "INSERT INTO commerce_metadata SELECT 2 WHERE NOT EXISTS(SELECT 1 FROM commerce_metadata);COMMIT;"
+                    + "INSERT INTO commerce_metadata SELECT 3 WHERE NOT EXISTS(SELECT 1 FROM commerce_metadata);COMMIT;"
                 )
         finally:
             db.close()
@@ -301,24 +327,27 @@ class CommerceStore:
                 )
 
     @staticmethod
-    def _migrate_v1(db: sqlite3.Connection):
-        """Atomically add line-return tables and reject old writers after migration."""
+    def _migrate_to_current(db: sqlite3.Connection):
+        """Atomically add missing case tables and reject older writers after migration."""
         db.execute("BEGIN IMMEDIATE")
         try:
             versions = [
                 r[0] for r in db.execute("SELECT schema_version FROM commerce_metadata")
             ]
-            if versions == [1]:
-                for statement in RETURN_SCHEMA.split(";"):
+            if versions in ([1], [2]):
+                migration = (
+                    RETURN_SCHEMA + CANCEL_SCHEMA if versions == [1] else CANCEL_SCHEMA
+                )
+                for statement in migration.split(";"):
                     if statement.strip():
                         db.execute(statement)
                 db.execute(
                     "ALTER TABLE commerce_metadata RENAME TO commerce_metadata_v1"
                 )
                 db.execute(
-                    "CREATE TABLE commerce_metadata(schema_version INTEGER NOT NULL CHECK(schema_version=2))"
+                    "CREATE TABLE commerce_metadata(schema_version INTEGER NOT NULL CHECK(schema_version=3))"
                 )
-                db.execute("INSERT INTO commerce_metadata VALUES(2)")
+                db.execute("INSERT INTO commerce_metadata VALUES(3)")
                 db.execute("DROP TABLE commerce_metadata_v1")
             elif versions != [SCHEMA_VERSION]:
                 raise CommerceError("COMMERCE_SCHEMA_MIGRATION_REQUIRED")
@@ -431,6 +460,46 @@ class CommerceStore:
                 (seller, order_id),
             )
         ]
+        cancel_rows = db.execute(
+            """
+            SELECT l.catalog_id,
+              SUM(CASE WHEN c.state='CONFIRMED' THEN l.quantity ELSE 0 END) AS cancelled,
+              SUM(CASE WHEN c.state='REQUESTED' THEN l.quantity ELSE 0 END) AS pending
+            FROM commerce_cancel_cases c JOIN commerce_cancel_lines l
+              ON c.seller_id=l.seller_id AND c.order_id=l.order_id AND c.case_id=l.case_id
+            WHERE c.seller_id=? AND c.order_id=? GROUP BY l.catalog_id
+        """,
+            (seller, order_id),
+        ).fetchall()
+        if cancel_rows:
+            by_id = {r["catalog_id"]: r for r in cancel_rows}
+            for line in result["lines"]:
+                values = by_id.get(line["catalog_id"])
+                line["cancelled_quantity"] = values["cancelled"] if values else 0
+                line["pending_cancel_quantity"] = values["pending"] if values else 0
+                line["active_quantity"] = line["quantity"] - line["cancelled_quantity"]
+                if result["state"] == "CANCELLED":
+                    # Whole-order cancellation may follow a confirmed item cancellation.
+                    # Original ordered quantities remain untouched; no units remain active.
+                    line["cancelled_quantity"] = line["quantity"]
+                    line["pending_cancel_quantity"] = 0
+                    line["active_quantity"] = 0
+
+            result["cancellation_summary"] = {
+                "cancelled_units": sum(
+                    line["cancelled_quantity"] for line in result["lines"]
+                ),
+                "pending_units": sum(
+                    line["pending_cancel_quantity"] for line in result["lines"]
+                ),
+                "active_units": sum(
+                    line["active_quantity"] for line in result["lines"]
+                ),
+                "active_merchandise_total_paise": sum(
+                    line["active_quantity"] * line["unit_price_paise"]
+                    for line in result["lines"]
+                ),
+            }
         cases = db.execute(
             """
             SELECT COUNT(DISTINCT c.case_id) AS case_count,
@@ -448,6 +517,11 @@ class CommerceStore:
             result["return_summary"]["ordered_units"] = sum(
                 line["quantity"] for line in result["lines"]
             )
+            if cancel_rows:
+                result["return_summary"]["eligible_units"] = sum(
+                    line["active_quantity"] for line in result["lines"]
+                )
+
         return result
 
     def _enqueue(self, db, seller, kind, entity, payload) -> str:
@@ -1051,7 +1125,9 @@ class CommerceStore:
             order = self._order(db, seller, order_id)
             self._revision(order, expected)
             state, requested = order["state"], order["cancel_requested"]
-            if requested:
+            if requested or order.get("cancellation_summary", {}).get(
+                "pending_units", 0
+            ):
                 raise CommerceError("CANCELLATION_PENDING")
             if action == "accept" and state == "RESERVED":
                 state, kind = "ACCEPTED", "ORDER_ACCEPTED"
@@ -1106,6 +1182,11 @@ class CommerceStore:
             state, requested = order["state"], order["cancel_requested"]
             if event.startswith("return_") and order.get("return_summary"):
                 raise CommerceError("USE_ITEM_RETURN_WORKFLOW")
+            if order.get("cancellation_summary", {}).get(
+                "pending_units", 0
+            ) and event in {"handoff", "cancel"}:
+                raise CommerceError("ITEM_CANCELLATION_PENDING")
+
             delta_on_hand = delta_reserved = 0
             if event == "handoff" and state == "PACKED" and not requested:
                 state, delta_on_hand, delta_reserved = "HANDED_OVER", -1, -1
@@ -1134,18 +1215,16 @@ class CommerceStore:
             if event != "return_complete" and sellable_return is not None:
                 raise CommerceError("UNEXPECTED_RETURN_DISPOSITION", 422)
             for line in order["lines"]:
-                if delta_on_hand or delta_reserved:
+                units = line.get("active_quantity", line["quantity"])
+                if units and (delta_on_hand or delta_reserved):
                     product = self._product(db, seller, line["catalog_id"])
-                    if (
-                        product["on_hand"] + delta_on_hand * line["quantity"]
-                        > 1_000_000
-                    ):
+                    if product["on_hand"] + delta_on_hand * units > 1_000_000:
                         raise CommerceError("STOCK_LIMIT_EXCEEDED")
                     db.execute(
                         "UPDATE commerce_products SET on_hand=on_hand+?,reserved=reserved+?,revision=revision+1 WHERE seller_id=? AND catalog_id=?",
                         (
-                            delta_on_hand * line["quantity"],
-                            delta_reserved * line["quantity"],
+                            delta_on_hand * units,
+                            delta_reserved * units,
                             seller,
                             line["catalog_id"],
                         ),
@@ -1167,6 +1246,200 @@ class CommerceStore:
                 "expected": expected,
                 "reason": reason,
                 "sellable": sellable_return,
+            },
+            apply,
+        )
+
+    def _cancel_case(self, db, seller, order_id, case_id):
+        """Read a seller-scoped item cancellation with original requested quantities."""
+        row = db.execute(
+            "SELECT * FROM commerce_cancel_cases WHERE seller_id=? AND order_id=? AND case_id=?",
+            (seller, order_id, case_id),
+        ).fetchone()
+        if not row or row["partner_id"] != self._partner(seller):
+            raise CommerceError("CANCEL_CASE_NOT_FOUND", 404)
+        result = dict(row)
+        result["lines"] = [
+            dict(x)
+            for x in db.execute(
+                "SELECT catalog_id,quantity FROM commerce_cancel_lines WHERE seller_id=? AND order_id=? AND case_id=? ORDER BY catalog_id",
+                (seller, order_id, case_id),
+            )
+        ]
+        return result
+
+    def list_cancel_cases(self, seller, order_id, partner=None):
+        """List owner or assigned partner cancellation cases."""
+        self._partner(seller, partner)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            self._order(db, seller, order_id)
+            rows = db.execute(
+                "SELECT case_id FROM commerce_cancel_cases WHERE seller_id=? AND order_id=? ORDER BY created_at,case_id",
+                (seller, order_id),
+            ).fetchall()
+            return [
+                self._cancel_case(db, seller, order_id, row["case_id"]) for row in rows
+            ]
+        finally:
+            db.close()
+
+    def request_item_cancel(
+        self,
+        seller,
+        order_id,
+        case_id,
+        expected_order_revision,
+        lines: list[CancelLine],
+        reason,
+        key,
+        *,
+        partner=None,
+    ):
+        """Seller intent or partner-recorded request; never release stock yet."""
+        assigned = self._partner(seller, partner)
+        actor = "partner" if partner else "seller"
+        if (
+            not reason
+            or not 1 <= len(lines) <= 100
+            or len({line.catalog_id for line in lines}) != len(lines)
+        ):
+            raise CommerceError("INVALID_CANCEL_LINES", 422)
+        ordered = sorted(lines, key=lambda line: line.catalog_id)
+
+        def apply(db):
+            order = self._order(db, seller, order_id)
+            self._revision(order, expected_order_revision)
+            if (
+                order["state"] not in {"RESERVED", "ACCEPTED", "PACKED"}
+                or order["cancel_requested"]
+            ):
+                raise CommerceError("ITEM_CANCELLATION_NOT_ALLOWED")
+            if db.execute(
+                "SELECT 1 FROM commerce_cancel_cases WHERE seller_id=? AND order_id=? AND case_id=?",
+                (seller, order_id, case_id),
+            ).fetchone():
+                raise CommerceError("CANCEL_CASE_EXISTS")
+            if (
+                db.execute(
+                    "SELECT COUNT(*) FROM commerce_cancel_cases WHERE seller_id=? AND order_id=?",
+                    (seller, order_id),
+                ).fetchone()[0]
+                >= 100
+            ):
+                raise CommerceError("CANCEL_CASE_LIMIT")
+            quantities = {
+                line["catalog_id"]: line.get("active_quantity", line["quantity"])
+                - line.get("pending_cancel_quantity", 0)
+                for line in order["lines"]
+            }
+            for line in ordered:
+                if (
+                    line.catalog_id not in quantities
+                    or line.quantity > quantities[line.catalog_id]
+                ):
+                    raise CommerceError("CANCEL_QUANTITY_EXCEEDED")
+            now = _now()
+            db.execute(
+                "INSERT INTO commerce_cancel_cases(seller_id,order_id,case_id,partner_id,initiator,state,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    seller,
+                    order_id,
+                    case_id,
+                    assigned,
+                    actor,
+                    "REQUESTED",
+                    reason,
+                    now,
+                    now,
+                ),
+            )
+            for line in ordered:
+                db.execute(
+                    "INSERT INTO commerce_cancel_lines VALUES(?,?,?,?,?)",
+                    (seller, order_id, case_id, line.catalog_id, line.quantity),
+                )
+            db.execute(
+                "UPDATE commerce_orders SET revision=revision+1 WHERE seller_id=? AND order_id=?",
+                (seller, order_id),
+            )
+            case = self._cancel_case(db, seller, order_id, case_id)
+            if actor == "seller":
+                self._enqueue(db, seller, "ORDER_ITEM_CANCEL_REQUEST", order_id, case)
+            return case
+
+        return self._command(
+            seller,
+            f"{actor}:{partner or seller}",
+            key,
+            {
+                "op": "item_cancel_request",
+                "order": order_id,
+                "case": case_id,
+                "expected": expected_order_revision,
+                "reason": reason,
+                "lines": [line.model_dump() for line in ordered],
+            },
+            apply,
+        )
+
+    def resolve_item_cancel(
+        self, seller, partner, order_id, case_id, expected, confirmed, reason, key
+    ):
+        """Only partner's confirmation releases reserved units, exactly once."""
+        self._partner(seller, partner)
+        if type(confirmed) is not bool or not reason:
+            raise CommerceError("INVALID_CANCEL_RESOLUTION", 422)
+
+        def apply(db):
+            case = self._cancel_case(db, seller, order_id, case_id)
+            self._revision(case, expected)
+            order = self._order(db, seller, order_id)
+            if case["state"] != "REQUESTED" or order["state"] not in {
+                "RESERVED",
+                "ACCEPTED",
+                "PACKED",
+            }:
+                raise CommerceError("INVALID_CANCEL_CASE_TRANSITION")
+            if confirmed:
+                for line in case["lines"]:
+                    product = self._product(db, seller, line["catalog_id"])
+                    if product["reserved"] < line["quantity"]:
+                        raise CommerceError("STOCK_RESERVATION_MISMATCH")
+                    db.execute(
+                        "UPDATE commerce_products SET reserved=reserved-?,revision=revision+1 WHERE seller_id=? AND catalog_id=?",
+                        (line["quantity"], seller, line["catalog_id"]),
+                    )
+                    self._stock_changed(db, seller, line["catalog_id"])
+            state = "CONFIRMED" if confirmed else "REJECTED"
+            db.execute(
+                "UPDATE commerce_cancel_cases SET state=?,resolution_reason=?,revision=revision+1,updated_at=? WHERE seller_id=? AND order_id=? AND case_id=?",
+                (state, reason, _now(), seller, order_id, case_id),
+            )
+            updated = self._order(db, seller, order_id)
+            order_state = (
+                "CANCELLED"
+                if updated["cancellation_summary"]["active_units"] == 0
+                else updated["state"]
+            )
+            db.execute(
+                "UPDATE commerce_orders SET state=?,revision=revision+1 WHERE seller_id=? AND order_id=?",
+                (order_state, seller, order_id),
+            )
+            return self._cancel_case(db, seller, order_id, case_id)
+
+        return self._command(
+            seller,
+            f"partner:{partner}",
+            key,
+            {
+                "op": "item_cancel_resolve",
+                "order": order_id,
+                "case": case_id,
+                "expected": expected,
+                "confirmed": confirmed,
+                "reason": reason,
             },
             apply,
         )
@@ -1241,7 +1514,8 @@ class CommerceStore:
             if order.get("return_summary", {}).get("case_count", 0) >= 100:
                 raise CommerceError("RETURN_CASE_LIMIT")
             quantities = {
-                line["catalog_id"]: line["quantity"] for line in order["lines"]
+                line["catalog_id"]: line.get("active_quantity", line["quantity"])
+                for line in order["lines"]
             }
             for line in ordered:
                 claimed = db.execute(
@@ -1468,10 +1742,16 @@ class CommerceStore:
         try:
             db.execute("BEGIN")
             mismatch_sql = """
-                WITH open_allocations AS (
-                    SELECT l.catalog_id, SUM(l.quantity) AS expected_reserved
+                WITH cancelled AS (
+                    SELECT l.seller_id,l.order_id,l.catalog_id,SUM(l.quantity) AS cancelled_qty
+                    FROM commerce_cancel_lines l JOIN commerce_cancel_cases c ON
+                      c.seller_id=l.seller_id AND c.order_id=l.order_id AND c.case_id=l.case_id
+                    WHERE c.state='CONFIRMED' GROUP BY l.seller_id,l.order_id,l.catalog_id
+                ), open_allocations AS (
+                    SELECT l.catalog_id, SUM(l.quantity-COALESCE(c.cancelled_qty,0)) AS expected_reserved
                     FROM commerce_order_lines l JOIN commerce_orders o
                       ON l.seller_id=o.seller_id AND l.order_id=o.order_id
+                    LEFT JOIN cancelled c ON c.seller_id=l.seller_id AND c.order_id=l.order_id AND c.catalog_id=l.catalog_id
                     WHERE l.seller_id=? AND o.state IN ('RESERVED','ACCEPTED','PACKED')
                     GROUP BY l.catalog_id
                 )
@@ -1501,7 +1781,8 @@ class CommerceStore:
             cancellation_count = db.execute(
                 "SELECT COUNT(*) FROM commerce_orders WHERE "
                 + order_scope
-                + " AND cancel_requested=1",
+                + " AND (cancel_requested=1 OR EXISTS(SELECT 1 FROM commerce_cancel_cases c WHERE "
+                "c.seller_id=commerce_orders.seller_id AND c.order_id=commerce_orders.order_id AND c.state='REQUESTED'))",
                 (seller,),
             ).fetchone()[0]
             counts = db.execute(
@@ -1519,7 +1800,7 @@ class CommerceStore:
                 SELECT COUNT(*) FROM commerce_outbox e JOIN commerce_orders o
                   ON e.seller_id=o.seller_id AND e.entity_id=o.order_id
                 WHERE e.seller_id=? AND e.state='PENDING'
-                AND e.kind IN ('ORDER_ACCEPTED','ORDER_PACKED','ORDER_CANCEL_REQUEST')
+                AND e.kind IN ('ORDER_ACCEPTED','ORDER_PACKED','ORDER_CANCEL_REQUEST','ORDER_ITEM_CANCEL_REQUEST')
                 AND o.state='CANCELLED'
             """,
                 (seller,),

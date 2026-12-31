@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../services/commerce_api.dart';
 import 'return_cases_screen.dart';
 import 'support_cases_screen.dart';
+import 'item_cancellation_screen.dart';
 import '../quick_listing/listing_draft.dart';
 import '../quick_listing/quick_listing_copy.dart';
 import '../quick_listing/quick_listing_screen.dart' show ink, teal;
@@ -493,7 +494,13 @@ class _CommercePanelState extends State<CommercePanel> {
     final rev = row['revision'];
     final valid = id is String && rev is int;
     final state = row['state'];
-    final cancelling = row['cancel_requested'] == true;
+    final partial = row['cancellation_summary'] is Map
+        ? row['cancellation_summary'] as Map
+        : null;
+    final cancelling =
+        row['cancel_requested'] == true ||
+        ((partial?['pending_units'] is int) &&
+            (partial!['pending_units'] as int) > 0);
     final lines = row['lines'] is List ? row['lines'] as List : const [];
     return _card([
       _title('${t('Order', 'ऑर्डर', 'ऑर्डर')} ${id ?? '—'}'),
@@ -508,10 +515,10 @@ class _CommercePanelState extends State<CommercePanel> {
         ),
       for (final line in lines.whereType<Map>())
         Text(
-          '${_names[line['catalog_id']] ?? line['catalog_id']} × ${line['quantity']} · ${_money(line['unit_price_paise'])}',
+          '${_names[line['catalog_id']] ?? line['catalog_id']} × ${line['active_quantity'] ?? line['quantity']} · ${_money(line['unit_price_paise'])}',
         ),
       Text(
-        '${t('Merchandise total (not payout)', 'उत्पाद कुल (भुगतान नहीं)', 'उत्पादन एकूण (पेमेंट नाही)')}: ${_money(row['merchandise_total_paise'])}',
+        '${partial == null ? t('Merchandise total (not payout)', 'उत्पाद कुल (भुगतान नहीं)', 'उत्पादन एकूण (पेमेंट नाही)') : t('Original merchandise total (not payout)', 'मूल उत्पाद कुल (भुगतान नहीं)', 'मूळ उत्पादन एकूण (पेमेंट नाही)')}: ${_money(row['merchandise_total_paise'])}',
       ),
       if (valid)
         TextButton.icon(
@@ -537,10 +544,44 @@ class _CommercePanelState extends State<CommercePanel> {
             ),
           ),
         ),
+      if (partial != null) ...[
+        Text(
+          '${t('Cancelled units', 'रद्द वस्तुएँ', 'रद्द वस्तू')}: ${partial['cancelled_units']}',
+        ),
+        Text(
+          '${t('Remaining merchandise (not payout)', 'शेष उत्पाद राशि (भुगतान नहीं)', 'उरलेली वस्तू रक्कम (पेमेंट नाही)')}: ${_money(partial['active_merchandise_total_paise'])}',
+        ),
+      ],
+      if (valid &&
+          (partial != null ||
+              const {'RESERVED', 'ACCEPTED', 'PACKED'}.contains(state)))
+        OutlinedButton(
+          onPressed: _busy
+              ? null
+              : () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => ItemCancellationScreen(
+                        api: widget.api,
+                        copy: widget.copy,
+                        orderId: id,
+                        productNames: _names,
+                      ),
+                    ),
+                  );
+                  if (mounted) {
+                    _refresh();
+                  }
+                },
+          child: Text(
+            t('Item cancellation', 'वस्तु रद्द करना', 'वस्तू रद्द करणे'),
+          ),
+        ),
       if (row['return_summary'] is Map) ...[
         Text(
           '${t('Returned items', 'वापस आए उत्पाद', 'परत आलेली उत्पादने')}: '
-          '${(row['return_summary'] as Map)['returned_units']} / ${(row['return_summary'] as Map)['ordered_units']}',
+          '${(row['return_summary'] as Map)['returned_units']} / ${(row['return_summary'] as Map)['eligible_units'] ?? (row['return_summary'] as Map)['ordered_units']}',
         ),
         if (valid)
           OutlinedButton(

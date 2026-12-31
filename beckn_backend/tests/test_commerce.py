@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, PngImagePlugin
 
 from app.commerce import (
+    CancelLine,
     CommerceError,
     CommerceStore,
     InspectionLine,
@@ -1202,10 +1203,219 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.product("lamp")["on_hand"], 4)
         self.assertEqual(self.product()["on_hand"], 4)
 
+    def test_item_cancellation_pending_then_confirmation_only_releases_exact_units(
+        self,
+    ):
+        self.visible(stock=6)
+        order = self.reserve("partial", 4)
+        case = self.store.request_item_cancel(
+            "s1",
+            "partial",
+            "first",
+            order["revision"],
+            [CancelLine(catalog_id="pot", quantity=1)],
+            "seller request",
+            self.key(),
+        )
+        self.assertEqual(self.product()["reserved"], 4)
+        self.assertEqual(
+            self.store.reconciliation_report("s1")["cancel_requested_count"], 1
+        )
+        order = self.store.get_order("s1", "partial")
+        self.raises("CANCELLATION_PENDING", self.seller_action, order, "accept")
+        self.raises(
+            "CANCEL_QUANTITY_EXCEEDED",
+            self.store.request_item_cancel,
+            "s1",
+            "partial",
+            "too-many",
+            order["revision"],
+            [CancelLine(catalog_id="pot", quantity=4)],
+            "fixture",
+            self.key(),
+        )
+        self.raises(
+            "NOT_FOUND_OR_NOT_AUTHORIZED",
+            self.store.resolve_item_cancel,
+            "s1",
+            "p2",
+            "partial",
+            "first",
+            case["revision"],
+            True,
+            "fixture",
+            self.key(),
+        )
+        rejected = self.store.resolve_item_cancel(
+            "s1",
+            "p1",
+            "partial",
+            "first",
+            case["revision"],
+            False,
+            "fixture",
+            self.key(),
+        )
+        self.assertEqual(rejected["state"], "REJECTED")
+        self.assertEqual(self.product()["reserved"], 4)
+        order = self.seller_action(self.store.get_order("s1", "partial"), "accept")
+        order = self.seller_action(order, "pack")
+        case = self.store.request_item_cancel(
+            "s1",
+            "partial",
+            "buyer",
+            order["revision"],
+            [CancelLine(catalog_id="pot", quantity=2)],
+            "partner recorded buyer request",
+            self.key(),
+            partner="p1",
+        )
+        order = self.store.get_order("s1", "partial")
+        self.raises("ITEM_CANCELLATION_PENDING", self.partner_event, order, "handoff")
+        key = self.key()
+        done = self.store.resolve_item_cancel(
+            "s1", "p1", "partial", "buyer", case["revision"], True, "confirmed", key
+        )
+        self.assertEqual(done["state"], "CONFIRMED")
+        self.assertEqual(self.product()["reserved"], 2)
+        self.assertEqual(self.product()["on_hand"], 6)
+        self.assertEqual(
+            self.store.resolve_item_cancel(
+                "s1", "p1", "partial", "buyer", case["revision"], True, "confirmed", key
+            ),
+            done,
+        )
+        self.assertEqual(self.product()["reserved"], 2)
+        order = self.store.get_order("s1", "partial")
+        self.assertEqual(order["lines"][0]["quantity"], 4)
+        self.assertEqual(order["lines"][0]["active_quantity"], 2)
+        self.assertEqual(order["merchandise_total_paise"], 60100)
+        self.assertEqual(
+            self.store.reconciliation_report("s1")["reservation_mismatch_count"], 0
+        )
+        order = self.partner_event(order, "handoff")
+        self.assertEqual(self.product()["on_hand"], 4)
+        self.assertEqual(self.product()["reserved"], 0)
+        order = self.partner_event(order, "deliver")
+        self.raises(
+            "RETURN_QUANTITY_EXCEEDED",
+            self.store.request_item_return,
+            "s1",
+            "p1",
+            "partial",
+            "too-many-return",
+            order["revision"],
+            [ReturnLine(catalog_id="pot", quantity=3)],
+            "fixture",
+            self.key(),
+        )
+        self.store.request_item_return(
+            "s1",
+            "p1",
+            "partial",
+            "valid-return",
+            order["revision"],
+            [ReturnLine(catalog_id="pot", quantity=2)],
+            "fixture",
+            self.key(),
+        )
+        self.assertEqual(
+            self.store.get_order("s1", "partial")["return_summary"]["eligible_units"], 2
+        )
+        self.assertEqual(self.store.list_earnings("s1"), [])
+
+    def test_whole_cancel_after_partial_confirmation_releases_remaining_not_all(self):
+        self.visible(stock=5)
+        order = self.reserve("mixed-cancel", 3)
+        case = self.store.request_item_cancel(
+            "s1",
+            "mixed-cancel",
+            "one",
+            order["revision"],
+            [CancelLine(catalog_id="pot", quantity=1)],
+            "fixture",
+            self.key(),
+        )
+        self.store.resolve_item_cancel(
+            "s1",
+            "p1",
+            "mixed-cancel",
+            "one",
+            case["revision"],
+            True,
+            "confirmed",
+            self.key(),
+        )
+        order = self.store.get_order("s1", "mixed-cancel")
+        self.assertEqual(self.product()["reserved"], 2)
+        order = self.seller_action(order, "request_cancel", "whole remaining")
+        order = self.partner_event(order, "cancel", reason="confirmed")
+        self.assertEqual(order["state"], "CANCELLED")
+        self.assertEqual(order["cancellation_summary"]["active_units"], 0)
+        self.assertEqual(self.product()["reserved"], 0)
+        self.assertEqual(self.product()["on_hand"], 5)
+
+    def test_all_cancelled_by_item_case_and_migration_preserves_v2_return_tables(self):
+        self.visible(stock=5)
+        order = self.reserve("all-cancel", 2)
+        case = self.store.request_item_cancel(
+            "s1",
+            "all-cancel",
+            "all",
+            order["revision"],
+            [CancelLine(catalog_id="pot", quantity=2)],
+            "fixture",
+            self.key(),
+        )
+        self.store.resolve_item_cancel(
+            "s1",
+            "p1",
+            "all-cancel",
+            "all",
+            case["revision"],
+            True,
+            "confirmed",
+            self.key(),
+        )
+        self.assertEqual(self.store.get_order("s1", "all-cancel")["state"], "CANCELLED")
+        self.assertEqual(self.product()["reserved"], 0)
+
+    def test_v2_migration_preserves_existing_return_case(self):
+        order = self.delivered_order()
+        case = self.store.request_item_return(
+            "s1",
+            "p1",
+            order["order_id"],
+            "r1",
+            order["revision"],
+            [ReturnLine(catalog_id="pot", quantity=1)],
+            "fixture",
+            self.key(),
+        )
+        with sqlite3.connect(self.path) as db:
+            db.execute("DROP TABLE commerce_cancel_lines")
+            db.execute("DROP TABLE commerce_cancel_cases")
+            db.execute("DROP TABLE commerce_metadata")
+            db.execute(
+                "CREATE TABLE commerce_metadata(schema_version INTEGER NOT NULL CHECK(schema_version=2))"
+            )
+            db.execute("INSERT INTO commerce_metadata VALUES (2)")
+        self.store = CommerceStore(self.path, {"s1": "p1", "s2": "p2"})
+        self.assertEqual(self.store.list_return_cases("s1", order["order_id"]), [case])
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(
+                db.execute("SELECT schema_version FROM commerce_metadata").fetchone()[
+                    0
+                ],
+                3,
+            )
+
     def test_version_one_migrates_without_losing_existing_order_or_stock(self):
         order = self.delivered_order()
         before = self.product()
         with sqlite3.connect(self.path) as db:
+            db.execute("DROP TABLE commerce_cancel_lines")
+            db.execute("DROP TABLE commerce_cancel_cases")
             db.execute("DROP TABLE commerce_return_lines")
             db.execute("DROP TABLE commerce_return_cases")
             db.execute("DROP TABLE commerce_metadata")
@@ -1222,7 +1432,7 @@ class StoreTest(unittest.TestCase):
                 db.execute("SELECT schema_version FROM commerce_metadata").fetchone()[
                     0
                 ],
-                2,
+                3,
             )
 
     def test_unknown_schema_requires_explicit_migration(self):
@@ -1505,6 +1715,58 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(case["state"], "COMPLETED")
         self.assertEqual(self.get("/catalogue", "s1")[0]["available"], 4)
         self.assertTrue(self.get("/earnings", "s1")[0]["order_changed_since_report"])
+
+    def test_authenticated_item_cancel_request_and_partner_resolution_http(self):
+        p = self.store.import_receipt(
+            "s1", receipt(), "pc-import", session_id="pc-session"
+        )
+        p = self.store.stage_prepared_media(
+            "s1", "pot", p["revision"], p["receipt_hash"], prepared_png(), "pc-stage"
+        )
+        event = self.store.request_visibility(
+            "s1", "pot", p["revision"], True, "pc-publish"
+        )
+        self.store.visibility_result(
+            "s1",
+            "p1",
+            "pot",
+            event["event_id"],
+            True,
+            "VISIBLE",
+            "pc-ext",
+            "pc-visible",
+        )
+        order = self.store.reserve_order(
+            "s1", "p1", "part", [line(quantity=3)], "pc-reserve"
+        )
+        request = {
+            "case_id": "case1",
+            "expected_order_revision": order["revision"],
+            "reason": "Fixture",
+            "lines": [{"catalog_id": "pot", "quantity": 1}],
+        }
+        self.send("/orders/part/cancellations", request, "s2", "pc-forged", 404)
+        case = self.send("/orders/part/cancellations", request, "s1", "pc-intent")
+        self.assertEqual(case["state"], "REQUESTED")
+        self.assertEqual(self.get("/catalogue", "s1")[0]["reserved"], 3)
+        self.assertEqual(
+            self.get("/partners/s1/orders/part/cancellations", "p1"), [case]
+        )
+        self.get("/partners/s1/orders/part/cancellations", "p2", 404)
+        self.send(
+            "/partners/s1/orders/part/cancellations/case1/resolve",
+            {
+                "expected_revision": case["revision"],
+                "confirmed": True,
+                "reason": "Fixture",
+            },
+            "p1",
+            "pc-confirm",
+        )
+        self.assertEqual(self.get("/catalogue", "s1")[0]["reserved"], 2)
+        order = self.get("/orders/part", "s1")
+        self.assertEqual(order["lines"][0]["active_quantity"], 2)
+        self.get("/orders/part", "s2", 404)
 
     def test_strict_input_and_required_key(self):
         self.send(

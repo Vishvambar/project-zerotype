@@ -16,6 +16,7 @@ from pydantic import Field
 
 from app.commerce import (
     ID,
+    CancelLine,
     CommerceError,
     CommerceStore,
     InspectionLine,
@@ -96,6 +97,23 @@ class PartnerEvent(StrictModel):
     ]
     reason: Reason | None = None
     sellable_return: bool | None = None
+
+
+class ItemCancelRequest(StrictModel):
+    """Pre-handoff cancellation intent; original order quantities remain immutable."""
+
+    case_id: ID
+    expected_order_revision: Revision
+    reason: Reason
+    lines: Annotated[list[CancelLine], Field(min_length=1, max_length=100)]
+
+
+class ItemCancelResolution(StrictModel):
+    """Only the assigned partner may confirm or reject the exact case."""
+
+    expected_revision: Revision
+    confirmed: bool
+    reason: Reason
 
 
 class ItemReturnRequest(StrictModel):
@@ -295,6 +313,87 @@ def commerce_router(
             body.action,
             key,
             body.reason,
+        )
+
+    @router.get("/orders/{order_id}")
+    def current_order(order_id: ID, owner: str = Depends(seller)):
+        """Read exact current order for order actions and support."""
+        return _call(store.get_order, owner, order_id)
+
+    @router.get("/orders/{order_id}/cancellations")
+    def cancel_cases(order_id: ID, owner: str = Depends(seller)):
+        """Read own item cancellation cases and partner outcomes."""
+        return _call(store.list_cancel_cases, owner, order_id)
+
+    @router.post("/orders/{order_id}/cancellations")
+    def seller_cancel_items(
+        order_id: ID,
+        body: ItemCancelRequest,
+        key: CommandKey,
+        owner: str = Depends(seller),
+    ):
+        """Seller requests item cancellation; stock remains reserved."""
+        return _call(
+            store.request_item_cancel,
+            owner,
+            order_id,
+            body.case_id,
+            body.expected_order_revision,
+            body.lines,
+            body.reason,
+            key,
+        )
+
+    @router.get("/partners/{seller_id}/orders/{order_id}/cancellations")
+    def partner_cancel_cases(
+        seller_id: ID, order_id: ID, provider: str = Depends(partner)
+    ):
+        """Assigned partner can recover exact item cancellation state."""
+        return _call(store.list_cancel_cases, seller_id, order_id, provider)
+
+    @router.post("/partners/{seller_id}/orders/{order_id}/cancellations")
+    def partner_cancel_items(
+        seller_id: ID,
+        order_id: ID,
+        body: ItemCancelRequest,
+        key: CommandKey,
+        provider: str = Depends(partner),
+    ):
+        """Partner records a buyer/item request, not a release before confirmation."""
+        return _call(
+            store.request_item_cancel,
+            seller_id,
+            order_id,
+            body.case_id,
+            body.expected_order_revision,
+            body.lines,
+            body.reason,
+            key,
+            partner=provider,
+        )
+
+    @router.post(
+        "/partners/{seller_id}/orders/{order_id}/cancellations/{case_id}/resolve"
+    )
+    def resolve_cancel_items(
+        seller_id: ID,
+        order_id: ID,
+        case_id: ID,
+        body: ItemCancelResolution,
+        key: CommandKey,
+        provider: str = Depends(partner),
+    ):
+        """Verified partner confirms or rejects exact requested quantities."""
+        return _call(
+            store.resolve_item_cancel,
+            seller_id,
+            provider,
+            order_id,
+            case_id,
+            body.expected_revision,
+            body.confirmed,
+            body.reason,
+            key,
         )
 
     @router.get("/orders/{order_id}/returns")

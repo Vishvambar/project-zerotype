@@ -276,3 +276,25 @@ reference explicitly as partner-reported. No real IGM submission, state
 change to payment or order, attachment capture, or claim of legal redress
 is made. Pilot list is bounded; older cases and actual operator support
 workflow need pagination and verified responsibility before deployment.
+
+## Item-level pre-handoff cancellations (schema v3)
+Seller or assigned partner may record a quantity-specific request against
+the current reserved/accepted/packed order revision. Pending requests consume
+only cancellation allocation, not stock; they block conflicting handoff and
+whole-order cancellation until reconciled. Only a confirmed partner case releases
+the exact requested reserved quantities once. Rejection leaves stock reserved
+and frees request allocation. Original order quantities and gross merchandise
+amount remain immutable; the seller sees active/cancelled quantities and a
+separate remaining merchandise subtotal, never an inferred refund. Confirming
+all quantities marks the order cancelled. Handoff consumes only uncancelled
+units; return eligibility uses delivered active quantities. Reconciliation
+subtracts confirmed item cancellations from the open reservation invariant.
+
+Schema v1/v2 atomically migrate to v3 with cancellation case/line tables.
+No actual deployment or migration is performed; operator backup, stopped old
+writers and checked partner semantics remain gates. Seller UI requests exact
+quantities and reason, tracks partner outcome and never releases stock by
+itself. Partner can read cases and confirm/reject after authenticating.
+Real network cancellation reason codes, quote trail, timing, return-to-origin
+and refund responsibilities must be mapped by the selected SNP. This does not
+claim ONDC certification or any payout.

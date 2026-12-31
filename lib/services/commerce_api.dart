@@ -279,6 +279,59 @@ class CommerceApi {
     {'expected_revision': revision, 'action': action, 'reason': ?reason},
   );
 
+  /// Current owner-bound order, not a stale action response.
+  Future<Map<String, dynamic>> currentOrder(String id) async {
+    final row = await _request(['orders', id]);
+    if (row is! Map<String, dynamic> ||
+        row['seller_id'] != sellerScope ||
+        row['order_id'] != id ||
+        row['revision'] is! int ||
+        row['lines'] is! List) {
+      throw const CommerceApiException('INVALID_ORDER');
+    }
+    return row;
+  }
+
+  /// Item cancellation cases are seller requests or partner-confirmed outcomes.
+  Future<List<Map<String, dynamic>>> cancellationCases(String orderId) async {
+    final rows = await _list(['orders', orderId, 'cancellations']);
+    if (rows.any(
+      (row) =>
+          row['order_id'] != orderId ||
+          row['case_id'] is! String ||
+          row['lines'] is! List ||
+          !const {'REQUESTED', 'CONFIRMED', 'REJECTED'}.contains(row['state']),
+    )) {
+      throw const CommerceApiException('INVALID_CANCEL_CASE');
+    }
+    return rows;
+  }
+
+  /// Request exact quantities; no reserved stock releases from the phone.
+  Future<Map<String, dynamic>> requestItemCancellation(
+    String orderId,
+    String caseId,
+    int orderRevision,
+    List<Map<String, dynamic>> lines,
+    String reason,
+  ) async {
+    final row = await _post(
+      ['orders', orderId, 'cancellations'],
+      {
+        'case_id': caseId,
+        'expected_order_revision': orderRevision,
+        'lines': lines,
+        'reason': reason,
+      },
+    );
+    if (row['order_id'] != orderId ||
+        row['case_id'] != caseId ||
+        row['state'] != 'REQUESTED') {
+      throw const CommerceApiException('INVALID_CANCEL_CASE');
+    }
+    return row;
+  }
+
   /// Read only the authenticated seller's item-level return cases.
   Future<List<Map<String, dynamic>>> returnCases(String orderId) async {
     final rows = await _list(['orders', orderId, 'returns']);
