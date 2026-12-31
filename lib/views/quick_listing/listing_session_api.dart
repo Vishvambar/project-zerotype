@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../../services/listing_endpoint.dart';
+import '../../services/commerce_api.dart';
 import 'listing_draft.dart';
 
 const listingApiEndpoint = defaultListingEndpoint;
@@ -20,7 +21,9 @@ class ListingSessionException implements Exception {
 class ListingSessionApi {
   ListingSessionApi(String endpoint, {this.apiKey = '', http.Client? client})
     : base = Uri.parse(normalizeListingEndpoint(endpoint)),
-      _client = client ?? http.Client() {
+      _client = client ?? http.Client(),
+      sellerScope = null,
+      credentialProvider = null {
     if (!const ['http', 'https'].contains(base.scheme) ||
         base.host.isEmpty ||
         base.userInfo.isNotEmpty ||
@@ -30,12 +33,48 @@ class ListingSessionApi {
     }
   }
 
+  /// Merchant credentials are refreshed and verified by the authenticated host.
+  /// The fixed origin is never obtained from the editable pilot setting.
+  ListingSessionApi.authenticated(
+    String endpoint, {
+    required this.sellerScope,
+    required this.credentialProvider,
+    http.Client? client,
+  }) : base = Uri.parse(normalizeListingEndpoint(endpoint)),
+       apiKey = '',
+       _client = client ?? http.Client() {
+    if (base.host.isEmpty ||
+        !RegExp(r'^[A-Za-z0-9_-]{1,80}$').hasMatch(sellerScope ?? '') ||
+        sellerScope == 'default_artisan' ||
+        credentialProvider == null) {
+      throw const FormatException('Invalid merchant session.');
+    }
+  }
+
   final Uri base;
   final String apiKey;
   final http.Client _client;
-  Map<String, String> get _headers => {
-    if (apiKey.isNotEmpty) 'X-API-Key': apiKey,
-  };
+  final String? sellerScope;
+  final Future<CommerceCredential?> Function()? credentialProvider;
+
+  /// The pilot and authenticated merchant modes are mutually exclusive.
+  bool get isMerchant => credentialProvider != null;
+
+  Future<Map<String, String>> _headers() async {
+    if (!isMerchant) return {if (apiKey.isNotEmpty) 'X-API-Key': apiKey};
+    final credential = await credentialProvider!();
+    final token = credential?.bearerToken;
+    if (credential?.sellerScope != sellerScope ||
+        token == null ||
+        token.isEmpty ||
+        RegExp(r'\s').hasMatch(token)) {
+      throw const ListingSessionException(
+        401,
+        'Sign in to your seller account.',
+      );
+    }
+    return {'Authorization': 'Bearer $token'};
+  }
 
   Uri _uri([String suffix = '']) => base.replace(
     path:
@@ -43,6 +82,21 @@ class ListingSessionApi {
   );
 
   Uri? studioPreviewUri(String id, String path) {
+    if (isMerchant) {
+      final uri = Uri.tryParse(path);
+      if (uri == null ||
+          uri.hasAuthority ||
+          uri.hasScheme ||
+          uri.hasFragment ||
+          uri.path != '/api/v2/listing-sessions/$id/prepared-image' ||
+          uri.queryParametersAll.length != 1 ||
+          uri.queryParametersAll['expected_revision']?.length != 1 ||
+          !RegExp(r'^(0|[1-9][0-9]*)$')
+              .hasMatch(uri.queryParameters['expected_revision'] ?? '')) {
+        return null;
+      }
+      return base.replace(path: uri.path, query: uri.query);
+    }
     // Only the exact session's same-server derived marketplace image is allowed.
     final prefix = '/storage/products/session-$id/marketplace/';
     if (!path.startsWith(prefix) ||
@@ -61,7 +115,10 @@ class ListingSessionApi {
       throw ListingSessionException(
         response.statusCode,
         switch (response.statusCode) {
-          401 => 'Check the private server key.',
+          401 =>
+            isMerchant
+                ? 'Sign in to your seller account.'
+                : 'Check the private server key.',
           404 => 'Listing session or pilot endpoint not found.',
           409 => 'The listing changed. Refresh and review the latest details.',
           422 => 'Check the information you entered.',
@@ -89,7 +146,8 @@ class ListingSessionApi {
       if (receipt is! Map ||
           receipt['status'] != 'LOCAL_LISTING_SAVED' ||
           receipt['external_marketplace_status'] != 'NOT_SUBMITTED' ||
-          receipt['session_revision'] != raw['revision']) {
+          receipt['session_revision'] != raw['revision'] ||
+          (isMerchant && receipt['seller_id'] != sellerScope)) {
         throw const FormatException('Invalid local approval receipt.');
       }
     }
@@ -103,24 +161,37 @@ class ListingSessionApi {
     int timeout = 20,
   }) async {
     request.followRedirects = false;
+    request.headers.addAll(await _headers());
     final stream = await _client
         .send(request)
         .timeout(Duration(seconds: timeout));
-    return http.Response.fromStream(stream)
+    final limit =
+        request.url.path.endsWith('/prepared-image') ||
+            request.url.path.startsWith('/storage/')
+        ? 8 * 1024 * 1024
+        : 256 * 1024;
+    final bytes = await stream.stream
+        .fold<List<int>>(<int>[], (buffer, chunk) {
+          if (buffer.length + chunk.length > limit) {
+            throw const FormatException('Listing response is too large.');
+          }
+          return buffer..addAll(chunk);
+        })
         .timeout(const Duration(seconds: 30));
+    return http.Response.bytes(
+      bytes,
+      stream.statusCode,
+      headers: stream.headers,
+    );
   }
 
-  Future<Map<String, dynamic>> get(String id) async => _decode(
-    await _send(http.Request('GET', _uri('/$id'))..headers.addAll(_headers)),
-    id,
-  );
+  Future<Map<String, dynamic>> get(String id) async =>
+      _decode(await _send(http.Request('GET', _uri('/$id'))), id);
 
   Future<Uint8List> getStudioPreview(String id, String path) async {
     final uri = studioPreviewUri(id, path);
     if (uri == null) throw const FormatException('Invalid studio preview.');
-    final result = await _send(
-      http.Request('GET', uri)..headers.addAll(_headers),
-    );
+    final result = await _send(http.Request('GET', uri));
     if (result.statusCode != 200 || result.bodyBytes.isEmpty) {
       throw const FormatException('Studio preview not available.');
     }
@@ -146,7 +217,6 @@ class ListingSessionApi {
       );
     }
     final request = http.MultipartRequest('POST', _uri())
-      ..headers.addAll(_headers)
       ..fields.addAll({
         'session_id': id,
         'story_text': draft.artisanDescription,
@@ -200,7 +270,7 @@ class ListingSessionApi {
   }) async {
     final url = _uri('/$id/$route');
     final request = http.Request(patch ? 'PATCH' : 'POST', url)
-      ..headers.addAll({..._headers, 'Content-Type': 'application/json'})
+      ..headers['Content-Type'] = 'application/json'
       ..body = jsonEncode(body);
     return _decode(await _send(request), id);
   }

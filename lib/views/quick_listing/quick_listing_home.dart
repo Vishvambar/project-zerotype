@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../config/routes.dart';
 import '../../services/commerce_api.dart';
+import '../../services/merchant_session.dart';
 import '../commerce/commerce_panel.dart';
 import '../../controllers/language_controller.dart';
 import '../../controllers/seller_profile_controller.dart';
@@ -24,8 +25,10 @@ class QuickListingHome extends StatefulWidget {
     this.store,
     this.retrieveLostPhoto,
     this.commerce,
+    this.merchant,
   });
   final CommerceApi? commerce;
+  final MerchantSession? merchant;
   final ListingStore? store;
   final Future<LostDataResponse> Function()? retrieveLostPhoto;
   @override
@@ -40,7 +43,8 @@ class _QuickListingHomeState extends State<QuickListingHome> {
   String? _namespace;
   var _copy = const QuickCopy('en');
   CommerceApi? get _commerce =>
-      widget.commerce?.sellerScope == _namespace ? widget.commerce : null;
+      widget.merchant?.commerce ??
+      (widget.commerce?.sellerScope == _namespace ? widget.commerce : null);
 
   String t(String en, String hi, String mr) => _copy.t(en, hi, mr);
 
@@ -51,11 +55,15 @@ class _QuickListingHomeState extends State<QuickListingHome> {
     _copy = QuickCopy(language.primaryLanguageCode);
     // This is a local device/profile namespace, not authenticated tenant isolation.
     final profile = context.watch<SellerProfileController?>()?.profile;
-    final namespace = profile?.sellerId ?? 'device';
+    final namespace =
+        widget.merchant?.localNamespace ?? profile?.sellerId ?? 'device';
     if (_namespace != namespace || _drafts == null) {
       _namespace = namespace;
-      _store = widget.store ?? ListingStore(namespace: namespace);
+      _store = widget.merchant == null || widget.store?.namespace == namespace
+          ? widget.store ?? ListingStore(namespace: namespace)
+          : ListingStore(namespace: namespace);
       _drafts = _store.load();
+      _query = "";
       final store = _store;
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -136,7 +144,10 @@ class _QuickListingHomeState extends State<QuickListingHome> {
                 draft: draft,
                 store: _store,
                 copy: _copy,
-                endpoint: context.read<LanguageController>().listingEndpoint,
+                connectedApi: widget.merchant?.listing,
+                endpoint: widget.merchant == null
+                    ? context.read<LanguageController>().listingEndpoint
+                    : "",
                 startAtCapture: startAtCapture,
               ),
       ),
@@ -189,17 +200,20 @@ class _QuickListingHomeState extends State<QuickListingHome> {
             icon: const Icon(Icons.language),
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute<void>(
-                builder: (_) =>
-                    const LanguageSelectionScreen(isInitialSetup: false),
+                builder: (_) => LanguageSelectionScreen(
+                  isInitialSetup: false,
+                  showTestEndpoint: widget.merchant == null,
+                ),
               ),
             ),
           ),
-          IconButton(
-            tooltip: t('Profile', 'प्रोफ़ाइल', 'प्रोफाइल'),
-            icon: const Icon(Icons.account_circle_outlined),
-            onPressed: () =>
-                Navigator.of(context).pushNamed(AppRoutes.sellerProfile),
-          ),
+          if (widget.merchant == null)
+            IconButton(
+              tooltip: t('Profile', 'प्रोफ़ाइल', 'प्रोफाइल'),
+              icon: const Icon(Icons.account_circle_outlined),
+              onPressed: () =>
+                  Navigator.of(context).pushNamed(AppRoutes.sellerProfile),
+            ),
         ],
       ),
       body: SafeArea(

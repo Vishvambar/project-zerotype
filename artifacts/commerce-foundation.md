@@ -162,3 +162,16 @@ The real cross-repository CPU check executes authenticated intake, review,
 approval, exact receipt import and prepared WebP staging, including a second
 tenant denied access. Provider login, real sellers, production deployment
 and partner adapter remain gates; no live marketplace status is implied.
+
+
+## Authenticated mobile binding
+An injected MerchantSession verifies /api/v2/commerce/me using the host's
+trusted URL and provider access token, then supplies both ListingSessionApi
+and CommerceApi. Every changed token is re-verified before upload or commerce
+requests; a token resolving to a different seller closes the session. Local
+draft namespaces derive from both verified seller and origin, separate from
+the editable pilot profile. Logout replaces the entire authenticated navigator
+and hides drafts and test-endpoint controls. No provider is provisioned and
+main.dart still starts the local/pilot app. Namespace isolation is not
+device encryption; real shared-device authentication, secure storage, recovery
+and seller consent remain release gates.

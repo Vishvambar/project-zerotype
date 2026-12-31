@@ -9,9 +9,14 @@ import '../quick_listing/quick_listing_screen.dart' show cream, ink, teal;
 
 /// One-tap language selection for the local-first artisan workspace.
 class LanguageSelectionScreen extends StatefulWidget {
-  const LanguageSelectionScreen({super.key, this.isInitialSetup = true});
+  const LanguageSelectionScreen({
+    super.key,
+    this.isInitialSetup = true,
+    this.showTestEndpoint = true,
+  });
 
   final bool isInitialSetup;
+  final bool showTestEndpoint;
 
   @override
   State<LanguageSelectionScreen> createState() =>
@@ -51,7 +56,7 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
     final selected = _selected;
     if (selected == null || _saving) return;
     try {
-      normalizeListingEndpoint(_endpoint.text);
+      if (widget.showTestEndpoint) normalizeListingEndpoint(_endpoint.text);
     } on FormatException {
       setState(
         () => _endpointError = t(
@@ -65,7 +70,9 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
     final settings = context.read<LanguageController>();
     setState(() => _saving = true);
     try {
-      await settings.setListingEndpoint(_endpoint.text);
+      if (widget.showTestEndpoint) {
+        await settings.setListingEndpoint(_endpoint.text);
+      }
       await settings.setLanguagePreferences(
         mode: LanguageDisplayMode.single,
         primaryCode: selected,
@@ -232,80 +239,81 @@ class _LanguageSelectionScreenState extends State<LanguageSelectionScreen> {
               const SizedBox(height: 12),
               _languageCard('mr', 'म', 'मराठी', 'Marathi'),
               const SizedBox(height: 22),
-              Card(
-                color: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        t(
-                          'AI test server (optional)',
-                          'AI टेस्ट सर्वर (वैकल्पिक)',
-                          'AI चाचणी सर्व्हर (ऐच्छिक)',
-                        ),
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 17,
-                          color: ink,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        key: const ValueKey('listing-endpoint'),
-                        controller: _endpoint,
-                        enabled: !_saving,
-                        keyboardType: TextInputType.url,
-                        autocorrect: false,
-                        maxLines: 1,
-                        decoration: InputDecoration(
-                          labelText: t(
-                            'Server URL',
-                            'सर्वर URL',
-                            'सर्व्हर URL',
+              if (widget.showTestEndpoint)
+                Card(
+                  color: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          t(
+                            'AI test server (optional)',
+                            'AI टेस्ट सर्वर (वैकल्पिक)',
+                            'AI चाचणी सर्व्हर (ऐच्छिक)',
                           ),
-                          hintText: 'https://your-test-server.example',
-                          border: const OutlineInputBorder(),
-                          errorText: _endpointError,
-                          suffixIcon: IconButton(
-                            tooltip: t(
-                              'Clear server URL',
-                              'URL हटाएँ',
-                              'URL काढा',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 17,
+                            color: ink,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          key: const ValueKey('listing-endpoint'),
+                          controller: _endpoint,
+                          enabled: !_saving,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          maxLines: 1,
+                          decoration: InputDecoration(
+                            labelText: t(
+                              'Server URL',
+                              'सर्वर URL',
+                              'सर्व्हर URL',
                             ),
-                            onPressed: _saving
-                                ? null
-                                : () {
-                                    _endpoint.clear();
-                                    setState(() => _endpointError = null);
-                                  },
-                            icon: const Icon(Icons.clear),
+                            hintText: 'https://your-test-server.example',
+                            border: const OutlineInputBorder(),
+                            errorText: _endpointError,
+                            suffixIcon: IconButton(
+                              tooltip: t(
+                                'Clear server URL',
+                                'URL हटाएँ',
+                                'URL काढा',
+                              ),
+                              onPressed: _saving
+                                  ? null
+                                  : () {
+                                      _endpoint.clear();
+                                      setState(() => _endpointError = null);
+                                    },
+                              icon: const Icon(Icons.clear),
+                            ),
                           ),
+                          onChanged: (_) {
+                            if (_endpointError != null) {
+                              setState(() => _endpointError = null);
+                            }
+                          },
                         ),
-                        onChanged: (_) {
-                          if (_endpointError != null) {
-                            setState(() => _endpointError = null);
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        t(
-                          'Paste your trusted testing server URL. Leave blank to work offline. You can change it anytime.',
-                          'विश्वसनीय टेस्ट सर्वर का URL डालें। ऑफलाइन उपयोग के लिए खाली छोड़ें।',
-                          'विश्वसनीय चाचणी सर्व्हरचा URL टाका. ऑफलाइन वापरासाठी रिकामा ठेवा.',
+                        const SizedBox(height: 8),
+                        Text(
+                          t(
+                            'Paste your trusted testing server URL. Leave blank to work offline. You can change it anytime.',
+                            'विश्वसनीय टेस्ट सर्वर का URL डालें। ऑफलाइन उपयोग के लिए खाली छोड़ें।',
+                            'विश्वसनीय चाचणी सर्व्हरचा URL टाका. ऑफलाइन वापरासाठी रिकामा ठेवा.',
+                          ),
+                          style: const TextStyle(fontSize: 13, color: ink),
                         ),
-                        style: const TextStyle(fontSize: 13, color: ink),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
         ),
