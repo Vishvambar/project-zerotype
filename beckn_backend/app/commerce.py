@@ -832,6 +832,105 @@ class CommerceStore:
             apply,
         )
 
+    @staticmethod
+    def _partner_projection(product):
+        """Only fields in an authorized publication; no source/private receipt."""
+        return {
+            name: product[name]
+            for name in (
+                "seller_id",
+                "catalog_id",
+                "name",
+                "description",
+                "category",
+                "domain_code",
+                "materials",
+                "dimensions",
+                "primary_color",
+                "unit_price_paise",
+                "available",
+                "reserved",
+                "status",
+                "revision",
+                "external_id",
+                "prepared_asset",
+            )
+        }
+
+    def partner_product(self, seller: str, partner: str, catalog_id: str) -> dict:
+        """Read current data only while seller-authorized publication is active."""
+        self._partner(seller, partner)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            product = self._product(db, seller, catalog_id)
+            if product["status"] not in (
+                "SUBMISSION_PENDING",
+                "SUBMISSION_ACCEPTED",
+                "VISIBLE",
+                "UNLIST_PENDING",
+            ):
+                raise CommerceError("PRODUCT_NOT_AUTHORIZED", 404)
+            return self._partner_projection(product)
+        finally:
+            db.close()
+
+    def partner_order(self, seller: str, partner: str, order_id: str) -> dict:
+        """Read latest order revision for an assigned partner's own workflow."""
+        self._partner(seller, partner)
+        return self.get_order(seller, order_id)
+
+    def partner_statement_history(
+        self, seller: str, partner: str, order_id: str
+    ) -> list[dict]:
+        self._partner(seller, partner)
+        return self.statement_history(seller, order_id)
+
+    def partner_records_page(
+        self,
+        seller: str,
+        partner: str,
+        kind: str,
+        after: str | None = None,
+        limit: int = 50,
+    ) -> dict:
+        """Bounded browsing; this is not an outbox cursor or event checkpoint."""
+        self._partner(seller, partner)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise CommerceError("INVALID_PAGE_LIMIT", 422)
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            if kind == "catalogue":
+                found = db.execute(
+                    "SELECT catalog_id FROM commerce_products WHERE seller_id=? AND partner_id=? "
+                    "AND catalog_id>? AND status IN ('SUBMISSION_PENDING','SUBMISSION_ACCEPTED','VISIBLE','UNLIST_PENDING') "
+                    "ORDER BY catalog_id LIMIT ?",
+                    (seller, partner, after or "", limit + 1),
+                ).fetchall()
+                ids = [r["catalog_id"] for r in found]
+                records = [
+                    self._partner_projection(self._product(db, seller, i))
+                    for i in ids[:limit]
+                ]
+            elif kind == "orders":
+                found = db.execute(
+                    "SELECT order_id FROM commerce_orders WHERE seller_id=? AND partner_id=? "
+                    "AND order_id>? ORDER BY order_id LIMIT ?",
+                    (seller, partner, after or "", limit + 1),
+                ).fetchall()
+                ids = [r["order_id"] for r in found]
+                records = [self._order(db, seller, i) for i in ids[:limit]]
+            else:
+                raise CommerceError("INVALID_PARTNER_RECORD_KIND", 422)
+            return {
+                "seller_id": seller,
+                "records": records,
+                "next_after": ids[limit - 1] if len(ids) > limit else None,
+            }
+        finally:
+            db.close()
+
     def partner_asset(
         self, seller: str, partner: str, asset_id: str
     ) -> tuple[bytes, str]:

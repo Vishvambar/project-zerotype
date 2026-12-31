@@ -333,3 +333,15 @@ or inconsistent responses are not rendered as earnings. "Sum of reported lines"
 does not imply the partner's calculation is independently correct or the bank
 has paid. The actual commercial deductions and settlement contract remain a
 live-partner validation gate.
+
+### Partner operational reads
+Assigned, authenticated partner principals can browse bounded current catalogue
+and order pages, inspect an order revision and immutable statement reports.
+Only publication-pending/accepted/visible/unlist-pending product records are
+available to a partner; an unpublished or confirmed-unlisted product does not
+leak the seller's private revised details. Projection omits receipt hashes,
+private session IDs, raw images and voice, and seller original-approval internals.
+Prepared assets still use the separate authorized asset route. Lexical ID
+pagination is for current operational browsing, never an event-delivery cursor;
+the acknowledged outbox event page is separate. No actual ONDC endpoint is
+called and no external data exchange has been asserted.

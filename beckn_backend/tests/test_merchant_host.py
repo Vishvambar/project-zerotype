@@ -219,6 +219,40 @@ class MerchantHostTests(unittest.TestCase):
             422,
         )
 
+    def test_partner_new_read_routes_require_verified_role_and_assignment(self):
+        partner = self.token(
+            sub="partner-subject", client_id="partner-client", scope="partner:commerce"
+        )
+        for path in ("catalogue", "orders"):
+            self.assertEqual(
+                self.read(f"/api/v2/commerce/partners/s1/{path}", token=partner).json()[
+                    "records"
+                ],
+                [],
+            )
+            self.assertEqual(
+                self.read(
+                    f"/api/v2/commerce/partners/s2/{path}", token=partner
+                ).status_code,
+                404,
+            )
+            self.assertEqual(
+                self.read(
+                    f"/api/v2/commerce/partners/s1/{path}", token=self.token()
+                ).status_code,
+                401,
+            )
+        forged = self.token(
+            sub="partner-subject",
+            client_id="partner-client",
+            scope="partner:commerce",
+            key=Ed25519PrivateKey.generate(),
+        )
+        self.assertEqual(
+            self.read("/api/v2/commerce/partners/s1/orders", token=forged).status_code,
+            401,
+        )
+
     def test_local_support_case_scope_and_explicit_resolution(self):
         seller = {
             "Authorization": "Bearer " + self.token(),

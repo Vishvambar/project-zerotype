@@ -255,6 +255,46 @@ def commerce_router(
             key,
         )
 
+    @router.get("/partners/{seller_id}/catalogue")
+    def partner_catalogue(
+        seller_id: ID,
+        provider: str = Depends(partner),
+        after: ID | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ):
+        """Browse currently authorized product records, not local drafts."""
+        return _call(
+            store.partner_records_page, seller_id, provider, "catalogue", after, limit
+        )
+
+    @router.get("/partners/{seller_id}/catalogue/{catalog_id}")
+    def partner_product(
+        seller_id: ID, catalog_id: ID, provider: str = Depends(partner)
+    ):
+        return _call(store.partner_product, seller_id, provider, catalog_id)
+
+    @router.get("/partners/{seller_id}/orders")
+    def partner_orders(
+        seller_id: ID,
+        provider: str = Depends(partner),
+        after: ID | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ):
+        """Browse only the assigned seller's current partner orders."""
+        return _call(
+            store.partner_records_page, seller_id, provider, "orders", after, limit
+        )
+
+    @router.get("/partners/{seller_id}/orders/{order_id}")
+    def partner_order(seller_id: ID, order_id: ID, provider: str = Depends(partner)):
+        return _call(store.partner_order, seller_id, provider, order_id)
+
+    @router.get("/partners/{seller_id}/orders/{order_id}/statements")
+    def partner_statements(
+        seller_id: ID, order_id: ID, provider: str = Depends(partner)
+    ):
+        return _call(store.partner_statement_history, seller_id, provider, order_id)
+
     @router.get("/partners/{seller_id}/assets/{asset_id}")
     def asset(seller_id: ID, asset_id: ID, provider: str = Depends(partner)):
         """Fetch a prepared asset only during authorized publication."""

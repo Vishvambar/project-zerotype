@@ -656,6 +656,73 @@ class StoreTest(unittest.TestCase):
         )
         self.assertEqual(next_order["merchandise_total_paise"], 18000)
 
+    def test_partner_read_scope_pagination_and_local_draft_boundary(self):
+        self.import_receipt("s1", receipt(catalog="local-only"), self.key())
+        self.visible("pot")
+        self.visible("bowl")
+        self.visible("other", seller="s2", partner="p2")
+        first = self.store.partner_records_page("s1", "p1", "catalogue", limit=1)
+        self.assertEqual(first["records"][0]["catalog_id"], "bowl")
+        self.assertEqual(first["next_after"], "bowl")
+        second = self.store.partner_records_page(
+            "s1", "p1", "catalogue", after=first["next_after"], limit=1
+        )
+        self.assertEqual(second["records"][0]["catalog_id"], "pot")
+        self.assertIsNone(second["next_after"])
+        record = self.store.partner_product("s1", "p1", "pot")
+        for private in (
+            "receipt_json",
+            "receipt_hash",
+            "source_session_id",
+            "source_revision",
+            "draft_version",
+            "original_approved_price_paise",
+        ):
+            self.assertNotIn(private, record)
+        self.raises(
+            "PRODUCT_NOT_AUTHORIZED",
+            self.store.partner_product,
+            "s1",
+            "p1",
+            "local-only",
+        )
+        self.raises(
+            "NOT_FOUND_OR_NOT_AUTHORIZED",
+            self.store.partner_records_page,
+            "s2",
+            "p1",
+            "catalogue",
+        )
+        order = self.reserve()
+        self.assertEqual(self.store.partner_order("s1", "p1", order["order_id"]), order)
+        self.assertEqual(
+            self.store.partner_records_page("s1", "p1", "orders")["records"], [order]
+        )
+        self.assertEqual(
+            self.store.partner_statement_history("s1", "p1", order["order_id"]), []
+        )
+        self.raises(
+            "NOT_FOUND_OR_NOT_AUTHORIZED",
+            self.store.partner_order,
+            "s1",
+            "p2",
+            order["order_id"],
+        )
+        p = self.product()
+        intent = self.store.request_visibility(
+            "s1", "pot", p["revision"], False, self.key()
+        )
+        self.store.visibility_result(
+            "s1", "p1", "pot", intent["event_id"], False, "UNLISTED", None, self.key()
+        )
+        self.raises(
+            "PRODUCT_NOT_AUTHORIZED", self.store.partner_product, "s1", "p1", "pot"
+        )
+        self.assertEqual(self.store.partner_order("s1", "p1", order["order_id"]), order)
+        self.assertEqual(
+            len(self.store.partner_records_page("s1", "p1", "catalogue")["records"]), 1
+        )
+
     def test_multi_line_rollback_and_quote_price(self):
         self.visible("pot", 5)
         self.visible("bowl", 1)
@@ -1626,6 +1693,65 @@ class ApiTest(unittest.TestCase):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.prefix = "/api/v2/commerce"
+
+    def test_partner_read_routes_reject_unassigned_partner_and_seller_token(self):
+        p = self.send(
+            "/catalogue/import",
+            {"session_id": "session-fixture", "session_revision": 3},
+            "s1",
+            "import-read",
+        )
+        base = "/partners/s1"
+        self.assertEqual(self.get(base + "/catalogue", "p1")["records"], [])
+        self.get(base + "/catalogue/pot", "p1", 404)
+        p = self.send(
+            "/catalogue/pot/prepare-media",
+            {"expected_revision": p["revision"]},
+            "s1",
+            "media-read",
+        )
+        intent = self.send(
+            "/catalogue/pot/visibility",
+            {"expected_revision": p["revision"], "visible": True},
+            "s1",
+            "queue-read",
+        )
+        current = self.get(base + "/catalogue/pot", "p1")
+        self.assertEqual(current["status"], "SUBMISSION_PENDING")
+        self.assertNotIn("receipt_hash", current)
+        self.assertEqual(
+            self.get(base + "/catalogue?limit=1", "p1")["records"], [current]
+        )
+        self.get(base + "/catalogue?limit=101", "p1", 422)
+        self.get(base + "/catalogue", "p2", 404)
+        self.get(base + "/catalogue", "s1", 401)
+        self.send(
+            base + "/catalogue/pot/visibility-result",
+            {
+                "event_id": intent["event_id"],
+                "visible": True,
+                "outcome": "VISIBLE",
+                "external_id": "ext-pot",
+            },
+            "p1",
+            "visible-read",
+        )
+        order = self.send(
+            base + "/orders/reserve",
+            {
+                "order_id": "order-read",
+                "lines": [
+                    {"catalog_id": "pot", "quantity": 1, "unit_price_paise": 15025}
+                ],
+            },
+            "p1",
+            "order-read",
+        )
+        self.assertEqual(self.get(base + "/orders/order-read", "p1"), order)
+        self.assertEqual(self.get(base + "/orders", "p1")["records"], [order])
+        self.assertEqual(self.get(base + "/orders/order-read/statements", "p1"), [])
+        self.get(base + "/orders/order-read", "p2", 404)
+        self.get(base + "/orders/order-read/statements", "p2", 404)
 
     def test_price_route_requires_true_boolean_and_seller_scope(self):
         p = self.send(
