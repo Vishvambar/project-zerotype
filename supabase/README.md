@@ -136,6 +136,76 @@ Sources: [Supabase resumable uploads](https://supabase.com/docs/guides/storage/u
 [Storage policy permissions](https://supabase.com/docs/guides/storage/security/access-control),
 and [signed upload token expiration changelog](https://supabase.com/changelog/storage-signed-url-expiration-required).
 
+### Transport-mode fence and quota reservations (isolated proposal only)
+
+The next test-only extension, `supabase/proposals/transport_mode_quota_v1.sql`,
+depends on the earlier checkpoint fixture. It refuses installation without the
+dedicated NOLOGIN fixture role. It is **not** a migration. Existing public legacy
+wrappers are overridden **inside the disposable test database only** so both
+paths exercise their real SQL contracts; production wrappers, Edge, app and
+migration files remain unchanged. There is no new public RPC or runtime grant.
+
+- **Immutable transport:** an existing raw manifest is LEGACY. A new manifest
+  atomically claims LEGACY or STAGED under the same owner/consent/session lock as
+  the raw ledger. The legacy raw plan, finalize and retry wrappers deny a staged
+  session even with the same files; the staged path cannot adopt a legacy
+  manifest. A trigger prevents accidental changes to mode, identity or reopening
+  after explicit abandonment. Abandonment does not delete evidence. Before
+  actual staged worker dispatch, fence the remaining legacy read/answer/approve
+  routes and direct worker actions as well; this fixture does not route an AI job.
+- **Quota reservation:** new staged manifest and transport claim roll back if
+  full capacity cannot be reserved. Each original reserves exact canonical bytes
+  and one **8 MiB staging bucket-ceiling** hold, not merely its claimed size.
+  On first allocation that stage hold is linked to the exact attempt. New
+  rejected-attempt replacements need an additional hold. Request-key replay
+  never adds capacity. A single versioned global quota row serializes sums and writes
+  after the session lock; an older repeatable-read writer must retry the whole
+  transaction instead of using a stale snapshot (native concurrency test still
+  required). Global and per-seller caps are explicit operator
+  budget slices, not provider usage. No config means no reservation.
+- **Capability and settlement:** actual signer is not implemented. Its future
+  prerequisite records a durable, non-shortenable expiry/in-flight fence for
+  the reserved OPEN path, checks the private bucket's configured size/MIME
+  and current global/seller caps, and refuses expired replay or an already
+  present object. A separate trusted reconciliation operation requires exact
+  reservation/object identity, a provider-closed observation and elapsed fence.
+  HELD charges the ceiling, RETAINED charges verified actual retained bytes,
+  RELEASED charges zero once eligible terminal bytes are provider-confirmed
+  absent. No deletion occurs. Rejected, withdrawn or abandoned data is not
+  automatically free capacity. Unarchived abandoned manifests may release
+  unused holds with proof; archived canonical evidence is not released here.
+  Late/oversized/changed observed objects record an ANOMALY, retain conservative
+  charged bytes and block all new staged capacities/capabilities until operator
+  reconciliation. This cannot prevent unobserved out-of-band provider writes.
+
+**Capacity correction:** for four originals totaling 28 MiB, the initial
+conservative reservation is 32 MiB stage + 28 MiB canonical = 60 MiB. Three
+allocated attempts per slot can hold 96 MiB stage + 28 MiB canonical = 124 MiB
+before prepared media or other usage, larger than the earlier 112 MiB estimate
+which assumed actual retained bytes never exceeded manifest totals. At an
+illustrative 800 MB dedicated budget only six worst-case holds fit, and twelve
+first-attempt maximum holds. Supabase's Storage plan/billing quota is averaged
+across the billing period, not a live byte cap; a project-level budget slice
+must be reconciled against actual current usage, partial uploads, existing
+legacy/prepared/other projects, retention and safety margin. Do not allocate
+the advertised Free 1 GB wholesale or assume deletion refunds prior usage.
+
+The proposal tests submit competing SQL requests concurrently to embedded PGlite
+(which serializes a single connection; not native independent-connection
+proof), verify transaction rollback and exact global/seller sums, persistent
+restart/replay, cross-tenant mode exclusion, quota reduction, terminal release,
+capability fences, retained and late-object accounting. Only the test role can
+call the new private functions. A disposal test refuses loading this proposal
+without that role. No real upload token, provider, hosted DB, network, device,
+AI, APK or migration work. Remaining prerequisites are a real native PostgreSQL
+multi-connection lock/race test, actual bucket limit/expiry/copy/absence proofs,
+quota reconciliation including non-staged usage and egress, explicit approved
+retention/deletion policy, complete route/dispatch-mode isolation and durable
+queue, device/TUS interruptions and authorization review. Source: [bucket
+file limits](https://supabase.com/docs/guides/storage/uploads/file-limits),
+[storage usage/billing](https://supabase.com/docs/guides/platform/manage-your-usage/storage-size),
+[upload expiry/revocation](https://supabase.com/docs/guides/storage/uploads/faq).
+
 ## Test and release gates
 
 Run from `supabase/tests`: `npm ci --ignore-scripts`, then `npm run typecheck` and `npm test`.
