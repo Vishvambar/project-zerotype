@@ -345,3 +345,254 @@ Prepared assets still use the separate authorized asset route. Lexical ID
 pagination is for current operational browsing, never an event-delivery cursor;
 the acknowledged outbox event page is separate. No actual ONDC endpoint is
 called and no external data exchange has been asserted.
+
+## 2 Jan 2027 — Seller commerce wording: source-checked proposal, not shipped
+
+Base: `cbc093f147b0f9f7627a8bc66052bcab1245c5d7` on
+`feat/artisan-listing-integration`. This is a **documentation-only handoff**;
+the Dart files are unchanged in this branch. The patch below is proposed,
+not compiled or applied to an APK. It was generated against the exact base
+and `git apply --check` and `git diff --check` passed in a disposable checkout.
+Eight replacement anchors occurred exactly once; 12 EN/HI/MR copy triples
+(36 nonempty strings) passed a basic script/presence check. The existing API,
+onPressed, navigation and status-mapping lines were unchanged. These are
+static checks, **not** native-language review, Flutter tests or accessibility
+certification.
+
+### Why this small change
+
+- Reserved: help a seller check products and quantities before accepting.
+- Accepted: place optional packing guidance directly beside Mark packed:
+  match items/count, protect fragile items, seal parcel, follow the partner's
+  actual label/photo instructions. Explicitly say the app does not save
+  packing proof. No added screen, required checkbox, photo capture, proof
+  record, or partner compliance assertion.
+- Packed: wait for partner collection confirmation; handed over: wait for
+  partner delivery confirmation. No changes to server state names, who can
+  confirm a state, or cancellation blocking.
+- Return requested: wait until actual arrival and partner receipt
+  confirmation. At inspection: check damage, enter only quantities fit for
+  resale, enter 0 if none. Existing partner confirmation/stock and refund
+  distinction preserved.
+- Statements: reported amounts matching is not bank payment; check bank
+  separately. If different, review details and ask partner. No statement
+  does not mean zero payout. Support action is about the report, not an
+  assertion the payment exists. The existing partner report and immutable
+  signed difference semantics and request flow remain exactly unchanged.
+
+Design references: GOV.UK Design System, [status tags](https://design-system.service.gov.uk/components/tag/);
+W3C WAI, [clear instructions and accessible writing](https://www.w3.org/WAI/tips/writing/)
+and [status messages](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html);
+Flutter [internationalization](https://docs.flutter.dev/ui/internationalization).
+Retain current QuickCopy EN/HI/MR branch rather than introducing a migration
+to a new localization library. Confirm Marathi/Hindi text with field sellers
+and TalkBack, large text and small screen layouts.
+
+### Remaining acceptance tests (NOT executed)
+
+The repository pins Flutter 3.50.4 (official Linux archive 1,523,115,192 bytes,
+published SHA-256 42e2c5ae1fb14b1653570b17d5f7b30d11cc3fb412d03e695ef8150bb8abf468).
+The cloud lost connection and reset the workspace during the download;
+no Flutter/Dart executable was available after reattachment. Do not ship an
+uncompiled patch. On a provisioned test machine, save the fenced patch
+contents to a file, `git apply --check`, then `git apply` in a new feature branch.
+Run `flutter pub get`, `dart format` on the changed files,
+`flutter analyze`, and `flutter test test/widgets/commerce_panel_test.dart
+test/widgets/return_cases_screen_test.dart test/widgets/statement_history_screen_test.dart`,
+then full `flutter test` before a code push. Add fixture-driven widget cases:
+
+1. EN/HI/MR accepted: both optional packing texts, still exactly one Mark
+   packed action; tap without any extra evidence fields; exact existing POST
+   `{expected_revision: revision, action: 'pack'}`, no extra requests.
+2. Pending cancellation: no packing action or guide. Packed and handed-over
+   only show their relevant next guidance; no local pickup/delivery mutation.
+3. Return REQUESTED: wait text, no inspect action. RECEIVED: inspect text
+   and original quantity validator, 0 remains valid; inspection does not
+   restore stock or issue refund.
+4. No partner report: unknown amount, no zero or paid wording. Match and
+   mismatch explain the difference between arithmetic and bank; no payment
+   mutation; statement history still read-only and support action unchanged.
+5. 320dp and large font/wrapping in all three languages, TalkBack and native
+   speaker comprehension. Keep status labels and action discoverability; if
+   extra copy pushes the primary action too far below the fold, shorten it.
+
+No APK, CI dispatch, backend/contract/permissions, partner integration,
+recorded proof, payment, or state change. No field-user validation yet.
+
+### Checked unapplied patch
+
+```diff
+diff --git a/lib/views/commerce/commerce_panel.dart b/lib/views/commerce/commerce_panel.dart
+index c92b560..bd6fd7e 100644
+--- a/lib/views/commerce/commerce_panel.dart
++++ b/lib/views/commerce/commerce_panel.dart
+@@ -571,6 +571,30 @@ class _CommercePanelState extends State<CommercePanel> {
+             'रद्द करण्याची विनंती · भागीदाराची प्रतीक्षा',
+           ),
+         ),
++      if (!cancelling && state == 'RESERVED')
++        Text(
++          t(
++            'Check the products and quantities before accepting.',
++            'स्वीकार करने से पहले सामान और उसकी संख्या जाँचें।',
++            'स्वीकारण्यापूर्वी वस्तू आणि त्यांची संख्या तपासा.',
++          ),
++        ),
++      if (!cancelling && state == 'PACKED')
++        Text(
++          t(
++            'Wait for the partner to confirm collection.',
++            'सामान ले जाने की पुष्टि के लिए साथी का इंतज़ार करें।',
++            'पार्सल उचलल्याच्या पुष्टीसाठी भागीदाराची वाट पहा.',
++          ),
++        ),
++      if (!cancelling && state == 'HANDED_OVER')
++        Text(
++          t(
++            'Wait for delivery confirmation from the partner.',
++            'साथी से डिलीवरी की पुष्टि का इंतज़ार करें।',
++            'भागीदाराकडून वितरणाची पुष्टी मिळेपर्यंत वाट पहा.',
++          ),
++        ),
+       for (final line in lines.whereType<Map>())
+         Text(
+           '${_names[line['catalog_id']] ?? line['catalog_id']} × ${line['active_quantity'] ?? line['quantity']} · ${_money(line['unit_price_paise'])}',
+@@ -676,13 +700,28 @@ class _CommercePanelState extends State<CommercePanel> {
+             t('Accept order', 'ऑर्डर स्वीकार करें', 'ऑर्डर स्वीकारा'),
+           ),
+         ),
+-      if (valid && !cancelling && state == 'ACCEPTED')
++      if (valid && !cancelling && state == 'ACCEPTED') ...[
++        Text(
++          t(
++            'Packing tip: match items and quantities, cushion fragile items, and seal the parcel.',
++            'पैकिंग सुझाव: सामान और संख्या जाँचें, नाज़ुक सामान सुरक्षित रखें और पार्सल बंद करें।',
++            'पॅकिंग सूचना: वस्तू व संख्या तपासा, नाजूक वस्तू सुरक्षित ठेवा आणि पार्सल बंद करा.',
++          ),
++        ),
++        Text(
++          t(
++            'Follow your partner’s label and photo instructions. Packing proof is not saved here.',
++            'लेबल और फोटो के लिए साथी के निर्देश मानें। यहाँ पैकिंग का प्रमाण सहेजा नहीं जाता।',
++            'लेबल व फोटोसाठी भागीदाराच्या सूचना पाळा. येथे पॅकिंगचा पुरावा जतन होत नाही.',
++          ),
++        ),
+         FilledButton(
+           onPressed: _busy
+               ? null
+               : () => _mutate(() => widget.api.orderAction(id, rev, 'pack')),
+           child: Text(t('Mark packed', 'पैक पूरा', 'पॅक पूर्ण')),
+         ),
++      ],
+       if (valid &&
+           !cancelling &&
+           const {'RESERVED', 'ACCEPTED', 'PACKED'}.contains(state))
+@@ -766,6 +805,22 @@ class _CommercePanelState extends State<CommercePanel> {
+           'हा भागीदाराचा अहवाल आहे, बँकेची पुष्टी नाही.',
+         ),
+       ),
++      if (row['status'] == 'PARTNER_REPORTED_MATCH')
++        Text(
++          t(
++            'Reported amounts match. Check your bank account separately.',
++            'बताई गई रकम मेल खाती है। अपना बैंक खाता अलग से जाँचें।',
++            'नोंदवलेल्या रकमा जुळतात. तुमचे बँक खाते वेगळे तपासा.',
++          ),
++        ),
++      if (row['status'] == 'PARTNER_REPORTED_MISMATCH')
++        Text(
++          t(
++            'Check the report details and ask the partner about the difference.',
++            'विवरण जाँचें और अंतर के बारे में साथी से पूछें।',
++            'अहवाल तपासा आणि फरकाबद्दल भागीदाराला विचारा.',
++          ),
++        ),
+       if (row['order_id'] is String)
+         OutlinedButton(
+           onPressed: _busy
+@@ -943,11 +998,17 @@ class _CommercePanelState extends State<CommercePanel> {
+               if (widget.tab == CommerceTab.catalogue) ..._importActions(rows),
+               if (rows.isEmpty)
+                 Text(
+-                  t(
+-                    'No records from the commerce service yet.',
+-                    'व्यापार सेवा से अभी कोई रिकॉर्ड नहीं।',
+-                    'व्यापार सेवेकडून अजून नोंदी नाहीत.',
+-                  ),
++                  widget.tab == CommerceTab.earnings
++                      ? t(
++                          'No partner statement received yet. This app has not verified bank payment.',
++                          'अभी साथी का कोई विवरण नहीं मिला। इस ऐप ने बैंक भुगतान की पुष्टि नहीं की है।',
++                          'अजून भागीदाराचा अहवाल मिळाला नाही. या ॲपने बँक पेमेंटची पुष्टी केलेली नाही.',
++                        )
++                      : t(
++                          'No records from the commerce service yet.',
++                          'व्यापार सेवा से अभी कोई रिकॉर्ड नहीं।',
++                          'व्यापार सेवेकडून अजून नोंदी नाहीत.',
++                        ),
+                 ),
+               for (final row in rows)
+                 switch (widget.tab) {
+diff --git a/lib/views/commerce/return_cases_screen.dart b/lib/views/commerce/return_cases_screen.dart
+index 31f1209..4c2829a 100644
+--- a/lib/views/commerce/return_cases_screen.dart
++++ b/lib/views/commerce/return_cases_screen.dart
+@@ -111,9 +111,9 @@ class _ReturnCasesScreenState extends State<ReturnCasesScreen> {
+             children: [
+               Text(
+                 t(
+-                  'Enter the number you can sell again after inspecting the returned goods. Zero is allowed.',
+-                  'लौटे उत्पादों की जाँच करके दोबारा बेचने योग्य संख्या डालें। शून्य भी चलेगा।',
+-                  'परत आलेली उत्पादने तपासून पुन्हा विकता येणारी संख्या टाका. शून्य चालेल.',
++                  'Check each returned item for damage. Enter how many can be sold again. Enter 0 if none can be sold.',
++                  'लौटे सामान में नुकसान जाँचें। जितने दोबारा बेच सकते हैं, उतनी संख्या डालें। कोई बेचने योग्य नहीं है तो 0 डालें।',
++                  'परत आलेल्या वस्तूंचे नुकसान तपासा. पुन्हा विकता येतील तेवढी संख्या टाका. एकही विकता येत नसेल तर 0 टाका.',
+                 ),
+               ),
+               for (final line in lines)
+@@ -282,6 +282,14 @@ class _ReturnCasesScreenState extends State<ReturnCasesScreen> {
+                           '${name(line['catalog_id'])} × ${line['quantity']}'
+                           '${line['sellable_quantity'] is int ? ' · ${t('Sellable', 'बेचने योग्य', 'विकण्यायोग्य')}: ${line['sellable_quantity']}' : ''}',
+                         ),
++                      if (row['state'] == 'REQUESTED')
++                        Text(
++                          t(
++                            'Wait for the items to arrive and the partner to mark them received.',
++                            'लौटा सामान आने और साथी से सामान मिलने की पुष्टि का इंतज़ार करें।',
++                            'परत येणाऱ्या वस्तू मिळेपर्यंत आणि भागीदाराकडून पुष्टी होईपर्यंत वाट पहा.',
++                          ),
++                        ),
+                       if (row['state'] == 'RECEIVED')
+                         FilledButton(
+                           onPressed: _busy ? null : () => _inspect(row),
+diff --git a/lib/views/commerce/statement_history_screen.dart b/lib/views/commerce/statement_history_screen.dart
+index 4d80d3e..e0b8ae2 100644
+--- a/lib/views/commerce/statement_history_screen.dart
++++ b/lib/views/commerce/statement_history_screen.dart
+@@ -187,9 +187,9 @@ class _StatementHistoryScreenState extends State<StatementHistoryScreen> {
+             if (rows.isEmpty)
+               Text(
+                 t(
+-                  'No statement received yet.',
+-                  'अभी विवरण नहीं मिला।',
+-                  'अजून अहवाल मिळाला नाही.',
++                  'No statement received yet. This does not mean that the payout is zero.',
++                  'अभी विवरण नहीं मिला। इसका मतलब यह नहीं कि भुगतान शून्य है।',
++                  'अजून अहवाल मिळाला नाही. याचा अर्थ पेमेंट शून्य आहे असा नाही.',
+                 ),
+               ),
+             for (var i = 0; i < rows.length; i++) _report(rows[i], i == 0),
+@@ -197,9 +197,9 @@ class _StatementHistoryScreenState extends State<StatementHistoryScreen> {
+               icon: const Icon(Icons.support_agent),
+               label: Text(
+                 t(
+-                  'Ask about this payment',
+-                  'इस भुगतान के बारे में पूछें',
+-                  'या पेमेंटबद्दल विचारा',
++                  'Ask about this report',
++                  'इस विवरण के बारे में पूछें',
++                  'या अहवालाबद्दल विचारा',
+                 ),
+               ),
+               onPressed: () => Navigator.push<void>(
+```
