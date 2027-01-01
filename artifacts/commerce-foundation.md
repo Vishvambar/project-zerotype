@@ -345,3 +345,24 @@ Prepared assets still use the separate authorized asset route. Lexical ID
 pagination is for current operational browsing, never an event-delivery cursor;
 the acknowledged outbox event page is separate. No actual ONDC endpoint is
 called and no external data exchange has been asserted.
+
+## 2 Jan 2027 — mixed multi-quantity return CPU regression
+
+**Scope:** synthetic local PGlite database on exact integration `cbc093f147b0f9f7627a8bc66052bcab1245c5d7`, deployed application/database untouched.
+
+Source review: migration 005 (quantity limits, complete inspection per line, stock credit only on partner completion); migration 004 (returned/restocked/pending projections); migration 007 (immutable partner-reported financial statements). Existing tests already exercised single-unit damaged and inspected returns, rejected requests, partial cancellation and updated statements. The additional regression combines multiple units, two products, two overlapping open cases and mixed conditions. It passes unchanged business logic; no runtime code or threshold changes.
+
+| Checkpoint | Pots on hand/reserved | Bowls on hand/reserved | Returned/restocked/pending |
+|---|---:|---:|---:|
+| Reserved 4 pots + 2 bowls | 5/4 | 4/2 | No cases |
+| Delivered | 1/0 | 2/0 | No cases |
+| Two pending cases: (2 pots+1 bowl), (2 pots) | 1/0 | 2/0 | 0/0/5 |
+| Inspected first case: 1 sellable pot, 0 sellable bowls | 1/0 | 2/0 | 0/0/5 |
+| First case completed (including exact repeat) | 2/0 | 2/0 | 3/1/2 |
+| Second completed (1 sellable out of 2 pots) | 3/0 | 2/0 | 5/2/0 |
+
+The extra pot claim is rejected. Missing/out-of-range inspection lines fail atomically, leaving every inspection count unset and case revision unchanged. Original merchandise remains 80,100 paise; no refund is inferred. A synthetic independently reported -12,345 paise refund line creates a new financial report (67,755 paise) with no stock effect, old report preserved and visibly stale. This is a bookkeeping test, not money movement or a recommendation for the real refund amount.
+
+**Reproduce:** from `supabase/tests` after locked CPU test dependencies are installed, `node --test --test-name-pattern='mixed multi-item return|damaged return never|exact append-only statements|whole-order delivery consumes stock once|partial cancellation \\+ delivery \\+ inspected return' catalogue.test.mjs`. Node v24.24.0, PGlite 0.6.4. Target 1/1 (5.903s); selected regression 5/5 (18.833s), zero failures/skips. No hosted database or API used.
+
+**Remaining policy/UX ambiguity:** a partner "received" transition denotes receipt of all quantities in the case; seller inspection records only sellable quantity, not separately physically received vs damaged/missing. Do not conflate "not sellable" with actual damage or partial parcel receipt. Partner policy must clarify split arrivals, loss, damaged goods evidence and refund rights before adding new states. Seller order card presently shows returned units/eligible units; case details display sellable counts and awaiting confirmation, but pending/restocked/not-sellable could be distinguished more plainly on the summary. Any mobile change needs actual Flutter/device verification. No UI changes here.

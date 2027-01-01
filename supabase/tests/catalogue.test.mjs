@@ -783,3 +783,62 @@ test('consent withdrawal is owner-scoped, durable, idempotent and blocks trusted
  assert.equal((await value(db,"SELECT count(*)::int AS value FROM bzs_private.intake_objects")),1);
  assert.equal((await value(db,"SELECT count(*)::int AS value FROM bzs_private.commerce_products WHERE catalog_id='new-pot'")),1);
 });
+
+test('mixed multi-item return credits only sellable units and leaves statement corrections explicit',async t=>{
+ const db=await fixture();t.after(()=>db.close());
+ await db.exec("UPDATE bzs_private.commerce_products SET status='VISIBLE',external_id='ext-pot' WHERE seller_id='s1'");
+ await db.exec(`INSERT INTO bzs_private.commerce_products(seller_id,catalog_id,partner_id,receipt_json,receipt_hash,source_session_id,source_revision,draft_version,name,description,category,domain_code,unit_price_paise,on_hand,status,external_id)
+ VALUES ('s1','bowl','p1','{"final_price_inr":100}','hash-bowl','bowl-session',3,4,'Clay bowl','Clay bowl','Pottery','ONDC:RET16',10000,4,'VISIBLE','ext-bowl')`);
+ const order='mixed-return';
+ const stock=async()=>{await login(db,S1);return Promise.all(['pot','bowl'].map(async id=>{
+   const p=await value(db,'SELECT bzs_get_product($1) AS value',[id]);return [p.on_hand,p.reserved,p.available];
+ }));};
+ const projected=async()=>{await login(db,S1);return value(db,'SELECT bzs_get_order($1) AS value',[order]);};
+ await login(db,P1);await reserve(db,'reserve',{order_id:order,lines:[{catalog_id:'pot',quantity:4,unit_price_paise:15025},{catalog_id:'bowl',quantity:2,unit_price_paise:10000}]});
+ assert.deepEqual(await stock(),[[5,4,1],[4,2,2]]);
+ await sellerAction(db,'accept',order,{expected_revision:1,action:'accept'});
+ await sellerAction(db,'pack',order,{expected_revision:2,action:'pack'});
+ await login(db,P1);await partnerEvent(db,'handoff',order,{expected_revision:3,event:'handoff'});
+ await partnerEvent(db,'deliver',order,{expected_revision:4,event:'deliver'});
+ assert.deepEqual(await stock(),[[1,0,1],[2,0,2]]);
+ const gross=80100;
+ await login(db,P1);
+ const prior=await statement(db,'report-first',order,{statement_ref:'initial',expected_statement_revision:0,lines:[{reference:'merch',kind:'MERCHANDISE',amount_paise:gross}],reported_payout_paise:null});
+ assert.equal(prior.expected_net_paise,gross);
+ const claimA=[{catalog_id:'pot',quantity:2},{catalog_id:'bowl',quantity:1}];
+ await partnerCase(db,'request-a',order,'ra','return_request',{expected_order_revision:5,reason:'Three items returned',lines:claimA});
+ await partnerCase(db,'request-b',order,'rb','return_request',{expected_order_revision:6,reason:'Two more pots',lines:[{catalog_id:'pot',quantity:2}]});
+ await assert.rejects(partnerCase(db,'overlap',order,'rc','return_request',{expected_order_revision:7,reason:'Already claimed pot',lines:[{catalog_id:'pot',quantity:1}]}),/RETURN_QUANTITY_EXCEEDED/);
+ let p=await projected();
+ assert.deepEqual(p.return_summary,{case_count:2,returned_units:0,restocked_units:0,pending_units:5,ordered_units:6});
+ assert.deepEqual(await stock(),[[1,0,1],[2,0,2]]);
+ await login(db,P1);await partnerCase(db,'received-a',order,'ra','return_event',{expected_revision:1,event:'received'});
+ await login(db,S1);
+ // A missing or invalid second line must not partially record the first.
+ await assert.rejects(sellerCase(db,'missing-line',order,'ra','return_inspect',{expected_revision:2,lines:[{catalog_id:'bowl',sellable_quantity:0}]}),/INSPECTION_MISSING_LINES/);
+ await assert.rejects(sellerCase(db,'bad-quantity',order,'ra','return_inspect',{expected_revision:2,lines:[{catalog_id:'bowl',sellable_quantity:0},{catalog_id:'pot',sellable_quantity:3}]}),/INSPECTION_QUANTITY_EXCEEDED/);
+ let cases=await value(db,'SELECT bzs_seller_cases($1,\'return\') AS value',[order]);
+ let a=cases.find(c=>c.case_id==='ra');assert.equal(a.state,'RECEIVED');assert.equal(a.revision,2);assert.ok(a.lines.every(x=>x.sellable_quantity===null));
+ const inspected=await sellerCase(db,'inspect-a',order,'ra','return_inspect',{expected_revision:2,lines:[{catalog_id:'pot',sellable_quantity:1},{catalog_id:'bowl',sellable_quantity:0}]});
+ assert.equal(inspected.state,'INSPECTED');
+ assert.deepEqual(await stock(),[[1,0,1],[2,0,2]]);
+ await login(db,P1);const completed=await partnerCase(db,'complete-a',order,'ra','return_event',{expected_revision:3,event:'complete'});
+ assert.deepEqual(await partnerCase(db,'complete-a',order,'ra','return_event',{expected_revision:3,event:'complete'}),completed);
+ p=await projected();assert.deepEqual(p.return_summary,{case_count:2,returned_units:3,restocked_units:1,pending_units:2,ordered_units:6});
+ assert.deepEqual(await stock(),[[2,0,2],[2,0,2]]);
+ await login(db,P1);await partnerCase(db,'received-b',order,'rb','return_event',{expected_revision:1,event:'received'});
+ await login(db,S1);await sellerCase(db,'inspect-b',order,'rb','return_inspect',{expected_revision:2,lines:[{catalog_id:'pot',sellable_quantity:1}]});
+ await login(db,P1);await partnerCase(db,'complete-b',order,'rb','return_event',{expected_revision:3,event:'complete'});
+ p=await projected();assert.deepEqual(p.return_summary,{case_count:2,returned_units:5,restocked_units:2,pending_units:0,ordered_units:6});
+ assert.equal(p.merchandise_total_paise,gross);assert.equal(p.state,'DELIVERED');assert.equal(p.refund,undefined);
+ assert.deepEqual(await stock(),[[3,0,3],[2,0,2]]);
+ const oldStatement=(await value(db,'SELECT bzs_earnings() AS value'))[0];
+ assert.equal(oldStatement.order_changed_since_report,true);assert.equal(oldStatement.expected_net_paise,gross);assert.equal(oldStatement.bank_verified,undefined);
+ // This is a deliberately synthetic partner-reported financial correction, not an inferred refund or transfer.
+ await login(db,P1);const updated=await statement(db,'report-second',order,{statement_ref:'explicit-partner-correction',expected_statement_revision:1,lines:[{reference:'merch',kind:'MERCHANDISE',amount_paise:gross},{reference:'partner-adjustment',kind:'REFUND',amount_paise:-12345}],reported_payout_paise:null});
+ assert.equal(updated.expected_net_paise,gross-12345);assert.equal(updated.bank_verified,undefined);
+ assert.deepEqual(await stock(),[[3,0,3],[2,0,2]]);
+ const history=await value(db,'SELECT bzs_seller_statements($1) AS value',[order]);
+ assert.equal(history.length,2);assert.equal(history[0].expected_net_paise,gross);assert.equal(history[1].expected_net_paise,gross-12345);
+ assert.equal(history[1].order_changed_since_report,false);
+});
