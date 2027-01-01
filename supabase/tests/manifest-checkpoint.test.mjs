@@ -44,7 +44,10 @@ async function fixture(t,{persistent=false,quota=false,mode='STAGED',globalLimit
   await db.exec(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
  assert.equal((await db.query("SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'staged_%_v1'")).rows[0].n,0);
  await db.exec(await readFile(new URL('../proposals/manifest_checkpoint_v1.sql',import.meta.url),'utf8'));
- if(quota)await db.exec(await readFile(new URL('../proposals/transport_mode_quota_v1.sql',import.meta.url),'utf8'));
+ if(quota){
+  await db.exec(await readFile(new URL('../proposals/transport_mode_quota_v1.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../proposals/privacy_snapshot_fence_v1.sql',import.meta.url),'utf8'));
+ }
  // The proposal never creates or grants access to an actual staging bucket.
  // Only this local synthetic provider creates the metadata fixtures.
  await db.exec(`INSERT INTO storage.buckets VALUES ('bzs-raw-staged','bzs-raw-staged',false,8388608,ARRAY['application/octet-stream']);

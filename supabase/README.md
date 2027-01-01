@@ -333,3 +333,65 @@ The [simulator companion](simulator/README.md) lets an operator drive synthetic 
 ## Consent withdrawal (staged, not deployed)
 
 [Privacy withdrawal and evidence lifecycle](ops/PRIVACY.md) specifies what the new consent pause does and does not do. Actual data erasure, processor cancellation, retention policy, approved catalogue unlisting and backup handling are separate gates; no real evidence is deleted by the new workflow.
+
+### Native PostgreSQL concurrency evidence (fixture-only, not deployed)
+
+The staged mode/quota proposal was tested using **PostgreSQL 17.12** from the
+public Debian package, in a disposable loopback-only cluster. The harness
+`supabase/tests/native-upload-quota.test.mjs` requires
+`BZS_LOCAL_UPLOAD_PG_TEST=1`, a loopback test port (default 55417), and a server
+whose `cluster_name` is explicitly `bzs_upload_fixture_only`. It creates and drops
+random fixture databases only. Neither a production DSN nor Supabase URL may
+be supplied. Use a fresh local PostgreSQL cluster with no external listener
+and a disposable local database role; the harness explicitly checks the
+cluster marker before any write. Local environment variable
+`BZS_LOCAL_UPLOAD_PG_PASSWORD` is optional for locally configured fixture auth.
+From `supabase/tests`, after `npm ci --ignore-scripts`, run
+`BZS_LOCAL_UPLOAD_PG_TEST=1 npm run test:upload-native`. Do not opt in on a
+shared or real cluster.
+
+Before the new correction, the initial native suite passed 9/10: a
+REPEATABLE READ transaction took an old snapshot, demonstrably waited behind
+a concurrent withdrawal (independent backends and `pg_blocking_pids`), then
+committed a staged manifest even after the withdrawal committed. An advisory
+lock serializes lock acquisition, not the reader's MVCC snapshot. This was
+an actual reproduced defect in the **proposal fixture** (not evidence of a
+live incident; current production behavior and transaction configuration are
+not established here).
+
+New `proposals/privacy_snapshot_fence_v1.sql` is a **nondeployable**
+fixture-only correction. Known-session privacy checks and withdrawals now
+serialize on a versioned seller/session row after the original advisory
+lock. A stale RR waiter fails SQLSTATE 40001; a whole-command re-execution
+sees the withdrawal and is denied. Unknown-session probes allocate no
+version rows; the fixture worker and runtime roles cannot access the table
+or helper directly. Existing migrations and Edge handlers are unchanged.
+
+Final native suite **14/14**: independent blocking for READ COMMITTED and
+REPEATABLE READ global/per-seller holds; quota loser rollback, winner
+rollback and subsequent success; staged and legacy winners under both
+isolation levels; exact replay/reconnect, tenant denial; withdrawal races
+under both levels; post-withdrawal stale capability refusal; cleanup and
+reservation contention; no unknown-session row growth and no direct runtime
+access. The harness verifies actual backend PIDs and server lock waits;
+not mere concurrently submitted promises. It uses synthesized auth and
+Storage metadata/proof, not provider operations or device uploads. No crash
+recovery benchmark, real provider closure proof, signed capability issuance,
+AI dispatch, real seller data, staging change, production policy or APK.
+
+Before a release, independently review version-row lifecycle and write
+amplification (all successful known-session consent checks become writes),
+cross-session lock order/deadlock retries, tenant lifecycle/deactivation,
+full runtime read/answer/approve/dispatch transport mode enforcement, exact
+provider byte and closure proof, mobile interruption, and actual staging
+transaction isolation/connection pooling. Retry only complete commands with
+exact idempotency keys, never isolate-retry a stale SQL statement or issue an
+external side effect before a transaction commits.
+
+Primary references:
+- PostgreSQL 17 transaction isolation:
+  https://www.postgresql.org/docs/17/transaction-iso.html
+- PostgreSQL 17 serialization failure handling:
+  https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html
+- PostgreSQL 17 backend lock evidence:
+  https://www.postgresql.org/docs/17/functions-info.html
