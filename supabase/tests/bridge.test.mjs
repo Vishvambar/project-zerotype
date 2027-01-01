@@ -32,7 +32,8 @@ async function fixture(){
  INSERT INTO bzs_private.partner_principals(user_id,partner_id) VALUES('${P1}','p1');`);
  const pair=await crypto.subtle.generateKey("Ed25519",true,["sign","verify"]);
  const files=new Map(),calls=[],nonces=new Set();
- const flags={badMarker:false,badHash:false,badStorage:false,failUpload:false};
+ const flags={badMarker:false,badHash:false,badStorage:false,failUpload:false,
+  loseAckBucket:null,loseBeforeCommit:false,afterLostAck:null,badReadMime:false,afterReadback:null};
  const hash=await sha256(PNG);let state=null;
  const rawReceipt={catalog_id:"new-pot",seller_id:"s1",source_session_id:SID,session_revision:2,draft_version:3,status:"LOCAL_LISTING_SAVED",
   external_marketplace_status:"NOT_SUBMITTED",product_name:"Clay pot",description_en:"Handmade clay pot",category:"Pottery",domain_code:"ONDC:RET16",
@@ -72,12 +73,18 @@ async function fixture(){
     const bucket=parts.shift(),path=parts.join("/");const exact=bucket+"/"+path;
     assert.ok(["bzs-raw","bzs-prepared"].includes(bucket));
     if(read){const file=files.get(exact);if(!file)return Response.json({},{status:404});
-     return new Response(flags.badStorage?new Uint8Array([1,2,3]):file.bytes,{headers:{"Content-Type":file.mime}});}
+     if(flags.afterReadback)await flags.afterReadback();
+     return new Response(flags.badStorage?new Uint8Array([1,2,3]):file.bytes,{headers:{"Content-Type":flags.badReadMime?"text/plain":file.mime}});}
     assert.equal(method,"POST");assert.equal(headers.get("x-upsert"),"false");
     if(flags.failUpload)return Response.json({message:"provider failure"},{status:503});
     if(files.has(exact))return Response.json({statusCode:"409"},{status:400});
+    if(flags.loseAckBucket===bucket&&flags.loseBeforeCommit)throw new TypeError("synthetic connection lost before commit");
     files.set(exact,{bytes:new Uint8Array(init.body),mime:headers.get("Content-Type")});
     await db.exec("RESET ROLE");await db.query("INSERT INTO storage.objects(bucket_id,name) VALUES($1,$2)",[bucket,path]);
+    if(flags.loseAckBucket===bucket){
+     if(flags.afterLostAck)await flags.afterLostAck();
+     throw new TypeError("synthetic connection lost after commit");
+    }
     return Response.json({Key:exact});
    }
   }
@@ -121,10 +128,10 @@ async function fixture(){
  const handle=createMerchantHandler({url:PROJECT,publishableKey:publishable},transport,bridge);
  return {db,handle,files,calls,flags,hash};
 }
-function req(path,body,token="tok1",command="cmd",method){
+function req(path,body,token="tok1",command="cmd",method,signal){
  const headers={Authorization:"Bearer "+token,"Idempotency-Key":command};
  if(body!==undefined&&!(body instanceof FormData))headers["Content-Type"]="application/json";
- return new Request(APP+path,{method:method??(body===undefined?"GET":"POST"),headers,body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body)});
+ return new Request(APP+path,{method:method??(body===undefined?"GET":"POST"),headers,signal,body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body)});
 }
 function intake(notice="artisan-intake-v2-storage",sid=SID){
  const f=new FormData();f.set("session_id",sid);f.set("language","mr");f.set("story_text","fixture craft");f.set("intake_notice",notice);
@@ -182,6 +189,7 @@ test("invalid consent, upload failure and rejected auth never send intake to AI"
  f.flags.failUpload=true;
  assert.equal((await f.handle(req("listing-sessions",intake()))).status,503);
  assert.equal(f.calls.filter(c=>c.origin===AI).length,0);
+ assert.equal(storageCalls(f,"bzs-raw","GET").length,0,"explicit provider failure is not eligible for an ambiguous-ACK probe");
  assert.equal((await f.db.query("SELECT phase FROM bzs_private.intake_sessions")).rows[0].phase,"PLANNED");
  f.flags.failUpload=false;
  await success(f.handle,req("listing-sessions",intake()),202);
@@ -216,4 +224,118 @@ test("seller privacy withdrawal prevents further AI calls, leaves archived evide
  assert.equal(f.calls.filter(c=>c.origin===AI).length,callsBefore);
  assert.equal(f.files.size,2);
  assert.equal((await (await success(f.handle,req("commerce/privacy"))).json())[0].status,"PAUSED_PENDING_REVIEW");
+});
+
+
+/** Count provider calls by method and the actual bucket, not the client payload. */
+function storageCalls(f,bucket,method){
+ return f.calls.filter(c=>c.origin===PROJECT&&c.path.includes("/"+bucket+"/")&&c.method===method);
+}
+/** Read the persisted journal rather than mistaking a 202 response for durable storage. */
+async function phase(f){
+ return (await f.db.query("SELECT phase FROM bzs_private.intake_sessions WHERE session_id=$1",[SID])).rows[0]?.phase;
+}
+
+test("ambiguous upload ACK losses for both raw originals recover in one intake without repeating POST",async t=>{
+ const f=await fixture();t.after(()=>f.db.close());
+ f.flags.loseAckBucket="bzs-raw";
+ await success(f.handle,req("listing-sessions",intake()),202);
+ assert.equal(await phase(f),"ARCHIVED");
+ assert.equal(storageCalls(f,"bzs-raw","POST").length,2);
+ assert.equal(storageCalls(f,"bzs-raw","GET").length,2);
+ assert.equal(f.files.size,2);
+ assert.equal(f.calls.filter(c=>c.origin===AI).length,1);
+});
+
+test("lost ACK before commit fails closed; same UUID and manifest later recover",async t=>{
+ const f=await fixture();t.after(()=>f.db.close());
+ f.flags.loseAckBucket="bzs-raw";f.flags.loseBeforeCommit=true;
+ assert.equal((await f.handle(req("listing-sessions",intake()))).status,503);
+ assert.equal(await phase(f),"PLANNED");assert.equal(f.files.size,0);
+ assert.equal(storageCalls(f,"bzs-raw","POST").length,1);
+ assert.equal(storageCalls(f,"bzs-raw","GET").length,1);
+ assert.equal(f.calls.filter(c=>c.origin===AI).length,0);
+ const before=storageCalls(f,"bzs-raw","POST").length;
+ const foreign=await f.handle(req("listing-sessions",intake(),"tok2"));
+ assert.equal(foreign.status,404);
+ const changed=intake();changed.set("story_text","different");
+ assert.equal((await f.handle(req("listing-sessions",changed))).status,409);
+ assert.equal(storageCalls(f,"bzs-raw","POST").length,before);
+ f.flags.loseAckBucket=null;
+ await success(f.handle,req("listing-sessions",intake()),202);
+ assert.equal(await phase(f),"ARCHIVED");assert.equal(f.files.size,2);
+ assert.equal(f.calls.filter(c=>c.origin===AI).length,1);
+});
+
+test("lost ACK then wrong SHA readback cannot finalize raw evidence",async t=>{
+ const f=await fixture();t.after(()=>f.db.close());
+ f.flags.loseAckBucket="bzs-raw";f.flags.badStorage=true;
+ const response=await f.handle(req("listing-sessions",intake()));
+ assert.equal(response.status,502);assert.equal((await response.json()).detail,"STORAGE_MEDIA_CHANGED");
+ assert.equal(await phase(f),"PLANNED");assert.equal(f.files.size,1);
+ assert.equal(f.calls.filter(c=>c.origin===AI).length,0);
+});
+
+test("lost ACK then mismatched MIME cannot finalize raw evidence",async t=>{
+ const f=await fixture();t.after(()=>f.db.close());
+ f.flags.loseAckBucket="bzs-raw";f.flags.badReadMime=true;
+ assert.equal((await f.handle(req("listing-sessions",intake()))).status,502);
+ assert.equal(await phase(f),"PLANNED");
+ assert.equal(f.calls.filter(c=>c.origin===AI).length,0);
+});
+
+test("withdrawal after committed upload and lost ACK blocks recovery read and further dispatch",async t=>{
+ const f=await fixture();t.after(()=>f.db.close());
+ f.flags.loseAckBucket="bzs-raw";
+ f.flags.afterLostAck=()=>success(f.handle,req("commerce/privacy/withdraw",{session_id:SID,confirmed:true},"tok1","withdraw-during-write"));
+ const response=await f.handle(req("listing-sessions",intake()));
+ assert.equal(response.status,409);
+ assert.equal((await response.json()).detail,"AI_CONSENT_WITHDRAWN");
+ assert.equal(await phase(f),"PLANNED");assert.equal(f.files.size,1);
+ assert.equal(storageCalls(f,"bzs-raw","GET").length,0);
+ assert.equal(f.calls.filter(c=>c.origin===AI).length,0);
+});
+
+test("client disconnect after committed upload prevents another provider call",async t=>{
+ const f=await fixture();t.after(()=>f.db.close());
+ const controller=new AbortController();
+ f.flags.loseAckBucket="bzs-raw";f.flags.afterLostAck=()=>controller.abort();
+ const response=await f.handle(req("listing-sessions",intake(),"tok1","cmd",undefined,controller.signal));
+ assert.equal(response.status,503);
+ assert.equal(await phase(f),"PLANNED");assert.equal(f.files.size,1);
+ assert.equal(storageCalls(f,"bzs-raw","GET").length,0);
+ assert.equal(f.calls.at(-1).method,"POST");
+ assert.ok(f.calls.at(-1).path.includes("/bzs-raw/"));
+ assert.equal(f.calls.filter(c=>c.origin===AI).length,0);
+});
+
+test("prepared image ACK loss also recovers exactly once and replay does not fetch AI again",async t=>{
+ const f=await fixture();t.after(()=>f.db.close());
+ await success(f.handle,req("listing-sessions",intake()),202);
+ await success(f.handle,req("listing-sessions/"+SID+"/approve",{expected_revision:1,studio_reviewed:true}));
+ await success(f.handle,req("commerce/catalogue/import",{session_id:SID,session_revision:2},"tok1","import"));
+ f.flags.loseAckBucket="bzs-prepared";
+ const prepare=()=>req("commerce/catalogue/new-pot/prepare-media",{expected_revision:1},"tok1","media");
+ const result=await (await success(f.handle,prepare())).json();
+ assert.equal(result.prepared_asset.sha256,f.hash);assert.equal(result.revision,2);
+ assert.equal(storageCalls(f,"bzs-prepared","POST").length,1);
+ assert.equal(storageCalls(f,"bzs-prepared","GET").length,1);
+ const calls=f.calls.filter(c=>c.origin===AI).length;
+ assert.deepEqual(await (await success(f.handle,prepare())).json(),result);
+ assert.equal(f.calls.filter(c=>c.origin===AI).length,calls);
+ assert.equal(f.files.size,3);
+});
+
+
+test("withdrawal during recovery readback fails closed before further files or AI dispatch",async t=>{
+ const f=await fixture();t.after(()=>f.db.close());
+ f.flags.loseAckBucket="bzs-raw";
+ f.flags.afterReadback=()=>success(f.handle,req("commerce/privacy/withdraw",{session_id:SID,confirmed:true},"tok1","withdraw-during-readback"));
+ const response=await f.handle(req("listing-sessions",intake()));
+ assert.equal(response.status,409);
+ assert.equal((await response.json()).detail,"AI_CONSENT_WITHDRAWN");
+ assert.equal(await phase(f),"PLANNED");assert.equal(f.files.size,1);
+ assert.equal(storageCalls(f,"bzs-raw","GET").length,1);
+ assert.equal(storageCalls(f,"bzs-raw","POST").length,1);
+ assert.equal(f.calls.filter(c=>c.origin===AI).length,0);
 });

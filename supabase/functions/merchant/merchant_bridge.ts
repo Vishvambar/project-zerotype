@@ -141,17 +141,32 @@ function createBridgeOperation(config:Config,transport:typeof fetch){
   if(bytes.length===0||await sha256(bytes)!==hash)throw new BridgeFault(502,"STORAGE_MEDIA_CHANGED");
   return bytes;
  }
- async function immutableUpload(bucket:string,path:string,hash:string,mime:string,bytes:Uint8Array<ArrayBuffer>){
+ /** Archive exactly one content-addressed object without overwrite. An ambiguous
+  * transport failure can mean Storage committed before the acknowledgement was
+  * lost. Recheck authorization, then perform one bounded exact readback instead
+  * of automatically retransmitting the seller's entire multipart intake.
+  */
+ async function immutableUpload(bucket:string,path:string,hash:string,mime:string,bytes:Uint8Array<ArrayBuffer>,authorizeRecovery:()=>Promise<void>){
   if(path.split("/").at(-1)!==hash||await sha256(bytes)!==hash)throw new BridgeFault(502,"STORAGE_MEDIA_CHANGED");
-  let uploaded:Response;try{uploaded=await transport(storageUrl(bucket,path,false),{method:"POST",headers:{...privileged,"Content-Type":mime,"x-upsert":"false","Cache-Control":"no-store"},body:bytes,redirect:"error",signal:AbortSignal.timeout(25_000)});}
-  catch{throw new BridgeFault(503,"STORAGE_UNAVAILABLE");}
+  let uploaded:Response;
+  try{uploaded=await transport(storageUrl(bucket,path,false),{method:"POST",headers:{...privileged,"Content-Type":mime,"x-upsert":"false","Cache-Control":"no-store"},body:bytes,redirect:"error",signal:AbortSignal.timeout(25_000)});}
+  catch{
+   // No second POST and no success based only on a provider error. The same
+   // request deadline applies, and missing/corrupt objects remain failures.
+   await authorizeRecovery();
+   const readback=await storageRead(bucket,path,hash,mime);
+   if(readback.length!==bytes.length)throw new BridgeFault(502,"STORAGE_MEDIA_CHANGED");
+   await authorizeRecovery();
+   return;
+  }
   if(!uploaded.ok){
    let duplicate=uploaded.status===409;
    if(uploaded.status===400){try{const e=JSON.parse(new TextDecoder().decode(await boundedBytes(uploaded.body,8192)));duplicate=String(e?.statusCode)==="409";}catch{/* not a verified collision */}}
    if(!duplicate)throw new BridgeFault(503,"STORAGE_UNAVAILABLE");
   }else if(uploaded.body){await uploaded.body.cancel().catch(()=>{});}
   // No overwrite. Read back and re-hash both newly uploaded and existing objects.
-  await storageRead(bucket,path,hash,mime);
+  const readback=await storageRead(bucket,path,hash,mime);
+  if(readback.length!==bytes.length)throw new BridgeFault(502,"STORAGE_MEDIA_CHANGED");
  }
  async function archiveRaw(scope:Scope,owner:string,input:Awaited<ReturnType<typeof parseIntake>>){
   const {sid,story,language,files}=input;
@@ -167,7 +182,7 @@ function createBridgeOperation(config:Config,transport:typeof fetch){
    const expectedPath=owner+"/"+sid+"/"+f.slot+"/"+f.sha256;
    if(item.object_key!==expectedPath||item.sha256!==f.sha256||item.bytes!==f.bytes)throw new BridgeFault(502,"SUPABASE_INVALID_RESPONSE");
    await checkConsent(scope,owner,sid);
-   await immutableUpload(RAW_BUCKET,expectedPath,f.sha256,"application/octet-stream",new Uint8Array(await f.file.arrayBuffer()));
+   await immutableUpload(RAW_BUCKET,expectedPath,f.sha256,"application/octet-stream",new Uint8Array(await f.file.arrayBuffer()),()=>checkConsent(scope,owner,sid));
   }
   const done=await rpc("bzs_trusted_raw_finalize",{p_user:scope.userId,p_session:sid,p_attempt:attempt});
   if(done.phase!=="ARCHIVED"||done.session_id!==sid)throw new BridgeFault(503,"RAW_STORAGE_UNAVAILABLE");
@@ -250,7 +265,7 @@ function createBridgeOperation(config:Config,transport:typeof fetch){
     if(receipt.hash!==receiptHash||receipt.data.studio_image_url!==plan.source_ref||receipt.data.studio_sha256!==expectedSha)
      throw new BridgeFault(409,"AI_RECEIPT_CHANGED");
     await checkConsent(scope,owner,sid);const image=await ai.image(owner,sid,rev,expectedSha);
-    await checkConsent(scope,owner,sid);await immutableUpload(PREPARED_BUCKET,expectedPath,image.sha,image.mime,image.bytes);
+    await checkConsent(scope,owner,sid);await immutableUpload(PREPARED_BUCKET,expectedPath,image.sha,image.mime,image.bytes,()=>checkConsent(scope,owner,sid));
     return json(await rpc("bzs_trusted_media_finalize",{p_user:scope.userId,p_catalog:catalog,p_expected:expected,p_key:command,p_journal:journal,p_sha:image.sha,p_mime:image.mime,p_width:image.width,p_height:image.height,p_validation:image.validation}));
    }
    throw new BridgeFault(404,"NOT_FOUND");
@@ -267,8 +282,13 @@ export function createMerchantBridge(config:Config,transport:typeof fetch=fetch)
   matches:validated.matches,
   handle(request:Request,scope:Scope){
    const deadline=AbortSignal.timeout(120_000);
-   const scoped:typeof fetch=(input,init={})=>transport(input,{...init,
-    signal:AbortSignal.any([deadline,request.signal,...(init.signal?[init.signal]:[])])});
+   const scoped:typeof fetch=(input,init={})=>{
+    const signal=AbortSignal.any([deadline,request.signal,...(init.signal?[init.signal]:[])]);
+    // Prevent a recovery probe from starting after the original client or
+    // whole-bridge deadline has already aborted.
+    signal.throwIfAborted();
+    return transport(input,{...init,signal});
+   };
    return createBridgeOperation(config,scoped).handle(request,scope);
   }
  };

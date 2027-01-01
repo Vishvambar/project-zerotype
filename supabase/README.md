@@ -39,6 +39,32 @@ Supabase project URL, hosted deployment, payment or ONDC partner is configured.
 
 Prepared bytes remain in the old fixture schema only for baseline parity. New trusted prepared assets use private Storage with immutable references, verified SHA-256, scope checks and recovery journaling. Never upload real images to this stage.
 
+### Private Storage acknowledgement recovery (branch-only)
+
+A Storage write can commit before its HTTP acknowledgement is lost. The Edge
+bridge now handles an ambiguous transport exception with one bounded,
+authorization-checked private readback at the already allocated immutable key.
+It checks the exact SHA-256, MIME and byte count before resuming; rechecks
+seller consent before and after the probe; and does not send a second write
+or dispatch AI before the complete existing raw manifest is archived. A
+missing/corrupt object, explicit provider failure, withdrawn consent or
+aborted overall request still fails closed. Prepared images use the same
+recovery helper, and catalogue finalization still requires exact receipt
+validation. No client-facing path, migration, public object access, upsert,
+additional automatic retry, or new dependency was introduced.
+
+The isolated SQL/Edge tests inject committed/lost ACK, before-commit loss,
+wrong bytes/MIME, cross-seller and changed-manifest attempts, consent withdrawal
+before/during readback, client abort and prepared-image receipt replay. They do
+not establish actual mobile-network performance or hosted Storage behaviour.
+This change avoids repeating the entire phone intake for one proven
+server-side failure path; it does not resume an interrupted phone-to-Edge
+multipart transfer or turn the synchronous AI call into a durable queue.
+Follow the separately documented device/Edge resource/weak-network release gates.
+Official provider references: [standard uploads](https://supabase.com/docs/guides/storage/uploads/standard-uploads)
+and [resumable uploads](https://supabase.com/docs/guides/storage/uploads/resumable-uploads).
+No staging deployment, real data or APK build is part of this change.
+
 ## Test and release gates
 
 Run from `supabase/tests`: `npm ci --ignore-scripts`, then `npm run typecheck` and `npm test`.
