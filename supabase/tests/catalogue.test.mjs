@@ -842,3 +842,67 @@ test('mixed multi-item return credits only sellable units and leaves statement c
  assert.equal(history.length,2);assert.equal(history[0].expected_net_paise,gross);assert.equal(history[1].expected_net_paise,gross-12345);
  assert.equal(history[1].order_changed_since_report,false);
 });
+
+test('order snapshot survives stock change and permitted catalogue repricing after handover',async t=>{
+ const db=await fixture();t.after(()=>db.close());
+ // Seed the same synthetic publication asset used by the existing visibility fixture.
+ await db.exec(`UPDATE bzs_private.commerce_products SET status='VISIBLE',external_id='snap-ext',receipt_json=(receipt_json::jsonb||'{"studio_image_url":"/private/fixture/prepared.png"}'::jsonb)::text WHERE seller_id='s1'`);
+ const bytes=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAL0lEQVR4nO3NAQ0AAAQAMMTRW08xbPYXeE53XKiTVSwWi8VisVgsFovFYrFY/DReapQBSSK965AAAAAASUVORK5CYII=','base64'));
+ await db.query("INSERT INTO bzs_private.commerce_assets(seller_id,catalog_id,asset_id,sha256,mime_type,width,height,data,receipt_hash) VALUES ('s1','pot','snapshot-asset',encode(sha256($1::bytea),'hex'),'image/png',40,40,$1::bytea,'hash1')",[bytes]);
+ const oldOrder='snapshot-old',newOrder='snapshot-new',oldPrice=15025,newPrice=17000,gross=45075;
+ const product=async()=>{await login(db,S1);return value(db,"SELECT bzs_get_product('pot') AS value");};
+ const readOrder=async id=>{await login(db,S1);return value(db,'SELECT bzs_get_order($1) AS value',[id]);};
+ const original={catalog_id:'pot',quantity:3,unit_price_paise:oldPrice};
+ const originalSnapshot=o=>{
+   assert.equal(o.merchandise_total_paise,gross);assert.equal(o.lines.length,1);
+   assert.equal(o.lines[0].catalog_id,original.catalog_id);assert.equal(o.lines[0].quantity,original.quantity);
+   assert.equal(o.lines[0].unit_price_paise,oldPrice);
+ };
+ await login(db,P1);
+ const reserved=await reserve(db,'reserve-old',{order_id:oldOrder,lines:[original]});
+ originalSnapshot(reserved);
+ let p=await product();assert.deepEqual([p.on_hand,p.reserved,p.available],[5,3,2]);
+ await assert.rejects(command(db,'too-low-stock','stock',{expected_revision:p.revision,on_hand:2}),/STOCK_BELOW_RESERVED/);
+ p=await command(db,'add-stock','stock',{expected_revision:p.revision,on_hand:7});
+ assert.deepEqual([p.on_hand,p.reserved,p.available],[7,3,4]);
+ await assert.rejects(command(db,'visible-price','price',{expected_revision:p.revision,price_paise:newPrice,confirmed:true}),/PRICE_REQUIRES_CONFIRMED_UNLISTING/);
+ await sellerAction(db,'accept-old',oldOrder,{expected_revision:1,action:'accept'});
+ originalSnapshot(await readOrder(oldOrder));
+ // Unlist via the real partner lifecycle; the accepted order must remain actionable.
+ const unlist=await visibility(db,'unlist',{expected_revision:p.revision,visible:false});
+ await login(db,P1);p=await visibilityResult(db,'confirm-unlist',{event_id:unlist.event_id,visible:false,outcome:'UNLISTED'});
+ assert.equal(p.status,'UNLISTED');
+ await login(db,S1);
+ await assert.rejects(command(db,'reserved-price','price',{expected_revision:p.revision,price_paise:newPrice,confirmed:true}),/PRICE_REQUIRES_NO_RESERVATIONS/);
+ await sellerCase(db,'cancel-old',oldOrder,'c1','cancel_request',{expected_order_revision:2,reason:'One unavailable',lines:[{catalog_id:'pot',quantity:1}]});
+ await login(db,P1);await partnerCase(db,'cancel-confirm',oldOrder,'c1','cancel_resolve',{expected_revision:1,confirmed:true,reason:'Confirmed'});
+ let o=await readOrder(oldOrder);originalSnapshot(o);assert.equal(o.lines[0].active_quantity,2);
+ assert.equal(o.cancellation_summary.active_merchandise_total_paise,30050);
+ await sellerAction(db,'pack-old',oldOrder,{expected_revision:4,action:'pack'});
+ await login(db,P1);
+ const handed=await partnerEvent(db,'handoff-old',oldOrder,{expected_revision:5,event:'handoff'});
+ originalSnapshot(handed);
+ p=await product();assert.deepEqual([p.on_hand,p.reserved,p.available],[5,0,5]);
+ // Only after handoff releases reservations can the unlisted catalogue be repriced.
+ await assert.rejects(command(db,'unconfirmed-price','price',{expected_revision:p.revision,price_paise:newPrice,confirmed:false}),/PRICE_CONFIRMATION_REQUIRED/);
+ p=await command(db,'confirmed-new-price','price',{expected_revision:p.revision,price_paise:newPrice,confirmed:true});
+ assert.equal(p.unit_price_paise,newPrice);assert.equal(p.original_approved_price_paise,oldPrice);assert.equal(p.receipt_hash,'hash1');
+ const republish=await visibility(db,'republish',{expected_revision:p.revision,visible:true});
+ await login(db,P1);await visibilityResult(db,'visible-new-price',{event_id:republish.event_id,visible:true,outcome:'VISIBLE',external_id:'snap-ext'});
+ await assert.rejects(reserve(db,'stale-quote',{order_id:'snapshot-stale',lines:[{catalog_id:'pot',quantity:1,unit_price_paise:oldPrice}]}),/QUOTE_PRICE_CHANGED/);
+ const reservedNew=await reserve(db,'reserve-new',{order_id:newOrder,lines:[{catalog_id:'pot',quantity:1,unit_price_paise:newPrice}]});
+ assert.equal(reservedNew.merchandise_total_paise,newPrice);
+ const delivered=await partnerEvent(db,'deliver-old',oldOrder,{expected_revision:6,event:'deliver'});originalSnapshot(delivered);
+ const first=await statement(db,'report-old',oldOrder,{statement_ref:'before-return',expected_statement_revision:0,lines:[{reference:'merch',kind:'MERCHANDISE',amount_paise:gross},{reference:'cancel',kind:'ADJUSTMENT',amount_paise:-oldPrice}],reported_payout_paise:null});
+ assert.equal(first.expected_net_paise,30050);
+ await partnerCase(db,'return-old',oldOrder,'r1','return_request',{expected_order_revision:7,reason:'Returned one of two delivered',lines:[{catalog_id:'pot',quantity:1}]});
+ await partnerCase(db,'received-old',oldOrder,'r1','return_event',{expected_revision:1,event:'received'});
+ await login(db,S1);await sellerCase(db,'inspect-old',oldOrder,'r1','return_inspect',{expected_revision:2,lines:[{catalog_id:'pot',sellable_quantity:1}]});
+ await login(db,P1);await partnerCase(db,'complete-old',oldOrder,'r1','return_event',{expected_revision:3,event:'complete'});
+ o=await readOrder(oldOrder);originalSnapshot(o);assert.deepEqual(o.return_summary,{case_count:1,returned_units:1,restocked_units:1,pending_units:0,ordered_units:3,eligible_units:2});assert.equal(o.refund,undefined);
+ p=await product();assert.deepEqual([p.on_hand,p.reserved,p.available],[6,1,5]);assert.equal(p.unit_price_paise,newPrice);
+ const oldReport=(await value(db,'SELECT bzs_seller_statements($1) AS value',[oldOrder]))[0];assert.equal(oldReport.order_changed_since_report,true);assert.equal(oldReport.expected_net_paise,30050);
+ await login(db,P1);await statement(db,'updated-old',oldOrder,{statement_ref:'after-return',expected_statement_revision:1,lines:[{reference:'merch',kind:'MERCHANDISE',amount_paise:gross},{reference:'cancel',kind:'ADJUSTMENT',amount_paise:-oldPrice},{reference:'explicit-refund',kind:'REFUND',amount_paise:-oldPrice}],reported_payout_paise:null});
+ await login(db,S1);const history=await value(db,'SELECT bzs_seller_statements($1) AS value',[oldOrder]);assert.equal(history.length,2);assert.equal(history[0].expected_net_paise,30050);assert.equal(history[1].expected_net_paise,oldPrice);assert.equal(history[1].bank_verified,undefined);
+ const fresh=await readOrder(newOrder);assert.equal(fresh.state,'RESERVED');assert.equal(fresh.lines[0].unit_price_paise,newPrice);assert.equal(fresh.merchandise_total_paise,newPrice);
+});
