@@ -1,0 +1,274 @@
+// Disposable proposal-only SQL + actual bounded byte-proof tests.
+// These tests never use real Supabase credentials, Storage or devices.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile,readdir,mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {PGlite} from '@electric-sql/pglite';
+import {stagedMediaProof} from '../proposals/staged_media_proof.ts';
+
+const S1='11111111-1111-4111-8111-111111111111',S2='22222222-2222-4222-8222-222222222222';
+const SID='aaaa1111-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const FIXTURE_ROLE='bzs_checkpoint_fixture_worker';
+const MIME='application/octet-stream';
+const MEDIA=[new Uint8Array([1,2,3,4]),new Uint8Array([82,73,70,70,1,2,3,4])];
+const FN={
+ snapshot:'staged_snapshot_v1', plan:'staged_plan_slot_v1', reject:'staged_reject_open_v1',
+ verify:'staged_verify_slot_v1', promote:'staged_promote_slot_v1', finalize:'staged_finalize_v1',
+};
+
+/** Produce the same bounded server byte-proof type that the proposal accepts. */
+function objectResponse(bytes=MEDIA[0],headers={}){
+ return new Response(bytes,{headers:{'Content-Type':MIME,...headers}});
+}
+
+/** One disposable SQL database with real existing migrations, optional file-backed
+ * persistence and a separate NOLOGIN test worker role. No proposal RPC is public. */
+async function fixture(t,{persistent=false}={}){
+ const dir=persistent?await mkdtemp(join(tmpdir(),'bzs-checkpoint-pg-')):null;
+ let db=persistent?new PGlite(dir):new PGlite();
+ t.after(async()=>{await db.close();if(dir)await rm(dir,{recursive:true,force:true});});
+ await db.exec(`CREATE ROLE anon NOLOGIN;CREATE ROLE authenticated NOLOGIN;CREATE ROLE service_role NOLOGIN;
+ CREATE ROLE ${FIXTURE_ROLE} NOLOGIN;
+ CREATE SCHEMA auth; CREATE TABLE auth.users(id UUID PRIMARY KEY);
+ CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+ INSERT INTO auth.users VALUES ('${S1}'),('${S2}');
+ CREATE SCHEMA storage; CREATE TABLE storage.buckets(id TEXT PRIMARY KEY,name TEXT NOT NULL,public BOOLEAN NOT NULL,file_size_limit BIGINT,allowed_mime_types TEXT[]);
+ CREATE TABLE storage.objects(id UUID DEFAULT gen_random_uuid(),bucket_id TEXT REFERENCES storage.buckets(id),name TEXT,UNIQUE(bucket_id,name));
+ ALTER TABLE storage.buckets ENABLE ROW LEVEL SECURITY;ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;`);
+ for(const file of (await readdir(new URL('../migrations/',import.meta.url))).filter(f=>f.endsWith('.sql')).sort())
+  await db.exec(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'staged_%_v1'")).rows[0].n,0);
+ await db.exec(await readFile(new URL('../proposals/manifest_checkpoint_v1.sql',import.meta.url),'utf8'));
+ // The proposal never creates or grants access to an actual staging bucket.
+ // Only this local synthetic provider creates the metadata fixtures.
+ await db.exec(`INSERT INTO storage.buckets VALUES ('bzs-raw-staged','bzs-raw-staged',false,8388608,ARRAY['application/octet-stream']);
+ INSERT INTO bzs_private.commerce_enrollments VALUES('s1','p1'),('s2','p2');
+ INSERT INTO bzs_private.seller_principals(user_id,seller_id) VALUES('${S1}','s1'),('${S2}','s2');
+ GRANT USAGE ON SCHEMA bzs_private TO ${FIXTURE_ROLE};
+ GRANT EXECUTE ON FUNCTION bzs_private.staged_snapshot_v1(UUID,TEXT,TEXT),
+ bzs_private.staged_plan_slot_v1(UUID,TEXT,TEXT,INTEGER,TEXT),
+ bzs_private.staged_reject_open_v1(UUID,TEXT,TEXT,UUID,TEXT),
+ bzs_private.staged_verify_slot_v1(UUID,TEXT,TEXT,UUID,TEXT,TEXT,INTEGER,TEXT),
+ bzs_private.staged_promote_slot_v1(UUID,TEXT,TEXT,UUID,TEXT,TEXT,INTEGER,TEXT),
+ bzs_private.staged_finalize_v1(UUID,TEXT,TEXT) TO ${FIXTURE_ROLE};`);
+ async function actorCall(role,qualified,args){
+  await db.exec('SET ROLE '+role);
+  try{
+   const r=await db.query('SELECT '+qualified+'('+args.map((_,i)=>'$'+(i+1)).join(',')+') AS value',args);
+   return r.rows[0].value;
+  }finally{await db.exec('RESET ROLE');}
+ }
+ const proof=await Promise.all(MEDIA.map(bytes=>stagedMediaProof(objectResponse(bytes))));
+ const manifest=proof.map((p,i)=>({slot:i?3:0,kind:i?'voice':'photos',sha256:p.sha256,bytes:p.bytes,suffix:i?'.wav':'.jpg'}));
+ const audit=await actorCall('service_role','public.bzs_trusted_intake_admit',[S1,SID,'create',JSON.stringify({
+  notice_version:'artisan-intake-v2-storage',language:'mr',photo_count:1,includes_voice:true,includes_story:true})]);
+ const aid=audit.attempt_id;
+ const raw=await actorCall('service_role','public.bzs_trusted_raw_plan',[S1,SID,aid,'synthetic craft',JSON.stringify(manifest)]);
+ const call=(name,args=[],{user=S1,session=SID,authorization=aid}={})=>actorCall(FIXTURE_ROLE,'bzs_private.'+FN[name],[user,session,authorization,...args]);
+ const add=(bucket,key)=>db.query('INSERT INTO storage.objects(bucket_id,name) VALUES($1,$2) ON CONFLICT DO NOTHING',[bucket,key]);
+ const record=async(name,attempt,actual=proof[attempt.slot===3?1:0],opts={})=>call(name,[attempt.attempt_id,
+  name==='verify'?attempt.stage_key:attempt.canonical_key,actual.sha256,actual.bytes,actual.mime],opts);
+ const slot=(n,key)=>call('plan',[n,key]);
+ const phase=async()=> (await db.query('SELECT phase,archived_at FROM bzs_private.intake_sessions WHERE session_id=$1',[SID])).rows[0];
+ const count=async()=> (await db.query('SELECT count(*)::int AS n FROM bzs_private.staged_upload_attempts_v1')).rows[0].n;
+ const withdraw=async()=>{await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[S1]);return actorCall('authenticated','public.bzs_intake_privacy_withdraw',[SID,true]);};
+ return {get db(){return db;},actorCall,call,add,record,slot,phase,count,manifest,raw,aid,proof,withdraw,
+  async reopen(){assert.ok(dir);await db.close();db=new PGlite(dir);await db.waitReady;}};
+}
+
+/** Execute stage and canonical metadata writes only in the isolated fixture;
+ * proof objects derive from actual synthetic bytes, never metadata hashes. */
+async function promote(f,attempt){
+ await f.add('bzs-raw-staged',attempt.stage_key);
+ const verified=await f.record('verify',attempt);assert.equal(verified.phase,'VERIFIED');
+ await f.add('bzs-raw',attempt.canonical_key);
+ const promoted=await f.record('promote',attempt);assert.equal(promoted.phase,'PROMOTED');
+ return promoted;
+}
+
+test('proposal functions stay private and are ungranted to all runtime roles; worker cannot read table or helper',async t=>{
+ const f=await fixture(t);
+ const result=await f.db.query(`SELECT n.nspname,p.proname,
+  has_function_privilege('anon',p.oid,'EXECUTE') AS anon,
+  has_function_privilege('authenticated',p.oid,'EXECUTE') AS phone,
+  has_function_privilege('service_role',p.oid,'EXECUTE') AS service
+  FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid WHERE p.proname LIKE 'staged_%_v1'`);
+ assert.equal(result.rows.length,8);
+ assert.ok(result.rows.every(r=>r.nspname==='bzs_private'&&!r.anon&&!r.phone&&!r.service));
+ assert.equal((await f.db.query("SELECT relrowsecurity FROM pg_class WHERE oid='bzs_private.staged_upload_attempts_v1'::regclass")).rows[0].relrowsecurity,true);
+ for(const role of ['anon','authenticated','service_role',FIXTURE_ROLE]){
+  await f.db.exec('SET ROLE '+role);
+  try{await assert.rejects(f.db.query('SELECT * FROM bzs_private.staged_upload_attempts_v1'),/permission denied/);}
+  finally{await f.db.exec('RESET ROLE');}
+ }
+ await assert.rejects(f.actorCall(FIXTURE_ROLE,'bzs_private.staged_projection_v1',['11111111-1111-1111-1111-111111111111']),/permission denied/);
+});
+
+test('immutable manifest, exact per-slot plan replay and restart snapshot; no second active allocation',async t=>{
+ const f=await fixture(t);
+ const initial=await f.call('snapshot');
+ assert.equal(initial.manifest_phase,'PLANNED');assert.deepEqual(initial.files.map(x=>x.slot),[0,3]);
+ assert.ok(initial.files.every(x=>x.latest_attempt===null));
+ const a=await f.slot(0,'photo-command');
+ assert.equal(a.phase,'OPEN');assert.equal(a.attempt_no,1);
+ assert.equal(a.canonical_key,f.raw.files[0].object_key);
+ assert.match(a.stage_key,new RegExp('^s1/'+SID+'/0/'+a.attempt_id+'/'+f.proof[0].sha256+'$'));
+ assert.deepEqual(await f.slot(0,'photo-command'),a);
+ await assert.rejects(f.slot(0,'new-command'),/STAGING_SLOT_ACTIVE/);
+ await assert.rejects(f.slot(2,'invalid-slot'),/INVALID_STAGING_SLOT/);
+ assert.deepEqual((await f.call('snapshot')).files[0].latest_attempt,a);
+ assert.equal(await f.count(),1);
+ await assert.rejects(f.actorCall('service_role','public.bzs_trusted_raw_plan',[S1,SID,f.aid,'changed story',JSON.stringify(f.manifest)]),/INTAKE_SESSION_CONFLICT/);
+ const changed=structuredClone(f.manifest);changed[0].sha256='1'.repeat(64);
+ await assert.rejects(f.actorCall('service_role','public.bzs_trusted_raw_plan',[S1,SID,f.aid,'synthetic craft',JSON.stringify(changed)]),/INTAKE_SESSION_CONFLICT/);
+});
+
+test('metadata and partial progress never archive; all originals require exact verified canonical promotion',async t=>{
+ const f=await fixture(t),a=await f.slot(0,'photo'),b=await f.slot(3,'voice');
+ await f.add('bzs-raw',a.canonical_key);await f.add('bzs-raw',b.canonical_key);
+ await assert.rejects(f.record('promote',a),/STAGING_STATE_CONFLICT/);
+ await assert.rejects(f.call('finalize'),/STAGING_MANIFEST_INCOMPLETE/);
+ await promote(f,a);
+ assert.equal((await f.phase()).phase,'PLANNED');
+ await assert.rejects(f.call('finalize'),/STAGING_MANIFEST_INCOMPLETE/);
+ await f.add('bzs-raw-staged',b.stage_key);await f.record('verify',b);
+ await assert.rejects(f.call('promote',[b.attempt_id,a.canonical_key,f.proof[1].sha256,f.proof[1].bytes,MIME]),/CANONICAL_PROOF_MISMATCH/);
+ await f.db.query("DELETE FROM storage.objects WHERE bucket_id='bzs-raw' AND name=$1",[b.canonical_key]);
+ await assert.rejects(f.record('promote',b),/RAW_STORAGE_UNAVAILABLE/);
+ await f.add('bzs-raw',b.canonical_key);
+ await assert.rejects(f.record('promote',b,{...f.proof[1],sha256:'0'.repeat(64)}),/CANONICAL_PROOF_MISMATCH/);
+ await f.record('promote',b);
+ const result=await f.call('finalize');assert.equal(result.phase,'ARCHIVED');
+ const archived=(await f.phase()).archived_at;assert.ok(archived);
+ assert.deepEqual(await f.call('finalize'),result);
+ assert.deepEqual((await f.phase()).archived_at,archived);
+ await assert.rejects(f.slot(3,'different-key'),/MANIFEST_ALREADY_ARCHIVED/);
+});
+
+test('missing ACK object keeps attempt OPEN; public bucket, wrong path and inconsistent proof fail closed',async t=>{
+ const f=await fixture(t),a=await f.slot(0,'photo');
+ await assert.rejects(f.record('verify',a),/STAGED_OBJECT_UNAVAILABLE/);
+ await f.add('bzs-raw-staged',a.stage_key);
+ await f.db.exec("UPDATE storage.buckets SET public=true WHERE id='bzs-raw-staged'");
+ await assert.rejects(f.record('verify',a),/STAGED_OBJECT_UNAVAILABLE/);
+ await f.db.exec("UPDATE storage.buckets SET public=false WHERE id='bzs-raw-staged'");
+ await assert.rejects(f.call('verify',[a.attempt_id,'s2/other/path',f.proof[0].sha256,f.proof[0].bytes,MIME]),/INVALID_STAGED_PROOF/);
+ assert.equal((await f.call('snapshot')).files[0].latest_attempt.phase,'OPEN');
+ const verified=await f.record('verify',a);
+ assert.deepEqual(await f.record('verify',a),verified);
+ await assert.rejects(f.record('verify',a,{...f.proof[0],sha256:'0'.repeat(64)}),/STAGING_PROOF_CONFLICT/);
+ await f.add('bzs-raw',a.canonical_key);
+ await f.db.exec("UPDATE storage.buckets SET public=true WHERE id='bzs-raw'");
+ await assert.rejects(f.record('promote',a),/RAW_STORAGE_UNAVAILABLE/);
+});
+
+test('bad SHA, size and MIME quarantine attempts at distinct paths, bounded to three; no late resurrection',async t=>{
+ const f=await fixture(t),a=await f.slot(0,'first');
+ await f.add('bzs-raw-staged',a.stage_key);
+ const changed=await stagedMediaProof(objectResponse(new Uint8Array([4,3,2,1])));
+ const rejected=await f.record('verify',a,changed);
+ assert.equal(rejected.phase,'REJECTED');assert.equal(rejected.rejection,'HASH_MISMATCH');
+ assert.deepEqual(await f.record('verify',a,changed),rejected);
+ assert.deepEqual(await f.slot(0,'first'),rejected);
+ await assert.rejects(f.record('verify',a),/STAGING_STATE_CONFLICT/);
+ await assert.rejects(f.record('promote',a),/STAGING_STATE_CONFLICT/);
+ const b=await f.slot(0,'second');
+ await f.add('bzs-raw-staged',b.stage_key);
+ const shorter=await stagedMediaProof(objectResponse(new Uint8Array([1,2])));
+ assert.equal((await f.record('verify',b,shorter)).rejection,'SIZE_MISMATCH');
+ const c=await f.slot(0,'third');
+ await f.add('bzs-raw-staged',c.stage_key);
+ assert.equal((await f.call('reject',[c.attempt_id,'MIME_MISMATCH'])).rejection,'MIME_MISMATCH');
+ assert.equal(new Set([a.stage_key,b.stage_key,c.stage_key]).size,3);
+ await assert.rejects(f.slot(0,'fourth'),/STAGING_ATTEMPT_LIMIT/);
+ assert.equal(await f.count(),3);assert.equal((await f.phase()).phase,'PLANNED');
+ await assert.rejects(f.call('finalize'),/STAGING_MANIFEST_INCOMPLETE/);
+});
+
+test('abandoned OPEN attempt allows a fresh key without making old late bytes usable',async t=>{
+ const f=await fixture(t),a=await f.slot(0,'original');
+ const rejected=await f.call('reject',[a.attempt_id,'ABANDONED']);
+ assert.deepEqual(await f.call('reject',[a.attempt_id,'ABANDONED']),rejected);
+ const b=await f.slot(0,'replacement');assert.equal(b.attempt_no,2);assert.notEqual(a.stage_key,b.stage_key);
+ await f.add('bzs-raw-staged',a.stage_key);
+ await assert.rejects(f.record('verify',a),/STAGING_STATE_CONFLICT/);
+ await promote(f,b);
+ assert.equal((await f.call('snapshot')).files[0].latest_attempt.attempt_id,b.attempt_id);
+});
+
+test('wrong seller, session, admission, attempt or path never receives a checkpoint',async t=>{
+ const f=await fixture(t),a=await f.slot(0,'photo');
+ await f.add('bzs-raw-staged',a.stage_key);
+ for(const opts of [{user:S2},{session:'bbbb1111-bbbb-4bbb-8bbb-bbbbbbbbbbbb'},{authorization:'fake-audit'}]){
+  await assert.rejects(f.call('snapshot',[],opts),/AI_LISTING_NOT_AUTHORIZED/);
+  await assert.rejects(f.call('plan',[3,'foreign'],opts),/AI_LISTING_NOT_AUTHORIZED/);
+  await assert.rejects(f.record('verify',a,undefined,opts),/AI_LISTING_NOT_AUTHORIZED/);
+ }
+ await assert.rejects(f.call('verify',['bbbb1111-bbbb-4bbb-8bbb-bbbbbbbbbbbb',a.stage_key,a.expected_sha256,a.expected_bytes,MIME]),/AI_LISTING_NOT_AUTHORIZED/);
+ assert.equal(await f.count(),1);
+ assert.equal((await f.call('snapshot')).files[0].latest_attempt.phase,'OPEN');
+});
+
+test('withdrawal before verification parks late bytes and denies all checkpoint operations',async t=>{
+ const f=await fixture(t),a=await f.slot(0,'photo');
+ await f.withdraw();
+ await f.add('bzs-raw-staged',a.stage_key); // old capability can finish late; never treated as consent
+ for(const act of [()=>f.call('snapshot'),()=>f.slot(3,'voice'),()=>f.record('verify',a),
+  ()=>f.record('promote',a),()=>f.call('reject',[a.attempt_id,'ABANDONED']),()=>f.call('finalize')])
+  await assert.rejects(act(),/AI_CONSENT_WITHDRAWN/);
+ assert.equal((await f.phase()).phase,'PLANNED');assert.equal(await f.count(),1);
+ assert.equal((await f.db.query("SELECT count(*)::int AS n FROM storage.objects WHERE bucket_id='bzs-raw-staged'")).rows[0].n,1);
+});
+
+test('withdrawal after promotion prevents manifest finalization without deleting evidence',async t=>{
+ const f=await fixture(t),a=await f.slot(0,'photo'),b=await f.slot(3,'voice');
+ await promote(f,a);await promote(f,b);
+ await f.withdraw();
+ await assert.rejects(f.call('finalize'),/AI_CONSENT_WITHDRAWN/);
+ assert.equal((await f.phase()).phase,'PLANNED');
+ assert.equal((await f.db.query("SELECT count(*)::int AS n FROM storage.objects WHERE bucket_id='bzs-raw'")).rows[0].n,2);
+});
+
+test('deactivated enrollment cannot resume or finalize even with exact previous proof',async t=>{
+ const f=await fixture(t),a=await f.slot(0,'photo'),b=await f.slot(3,'voice');
+ await promote(f,a);await promote(f,b);
+ await f.db.query('UPDATE bzs_private.seller_principals SET active=false WHERE user_id=$1',[S1]);
+ await assert.rejects(f.call('snapshot'),/SELLER_AUTH_REQUIRED/);
+ await assert.rejects(f.call('finalize'),/SELLER_AUTH_REQUIRED/);
+ assert.equal((await f.phase()).phase,'PLANNED');
+});
+
+test('file-backed SQL survives restart and ignored ACKs across plan, verify, promotion and finalization',async t=>{
+ const f=await fixture(t,{persistent:true});
+ const a=await f.slot(0,'photo');await f.reopen();
+ assert.deepEqual(await f.slot(0,'photo'),a);
+ await f.add('bzs-raw-staged',a.stage_key);await f.record('verify',a);await f.reopen();
+ assert.equal((await f.record('verify',a)).phase,'VERIFIED');
+ await f.add('bzs-raw',a.canonical_key);await f.record('promote',a);await f.reopen();
+ assert.equal((await f.record('promote',a)).phase,'PROMOTED');
+ const b=await f.slot(3,'voice');await promote(f,b);await f.call('finalize');
+ const time=(await f.phase()).archived_at;await f.reopen();
+ assert.equal((await f.call('snapshot')).manifest_phase,'ARCHIVED');
+ assert.equal((await f.slot(0,'photo')).phase,'PROMOTED');
+ assert.equal((await f.call('finalize')).phase,'ARCHIVED');
+ assert.deepEqual((await f.phase()).archived_at,time);
+ assert.equal(await f.count(),2);
+ // Legacy raw finalizer still checks canonical object presence on every replay.
+ await f.db.query("DELETE FROM storage.objects WHERE bucket_id='bzs-raw' AND name=$1",[a.canonical_key]);
+ await assert.rejects(f.call('finalize'),/RAW_STORAGE_UNAVAILABLE/);
+});
+
+test('server media proof checks actual bytes and bounded unencoded content, rejects malformed responses',async()=>{
+ const good=await stagedMediaProof(objectResponse(MEDIA[0]));
+ assert.equal(good.bytes,MEDIA[0].length);assert.match(good.sha256,/^[0-9a-f]{64}$/);assert.equal(good.mime,MIME);
+ const other=await stagedMediaProof(objectResponse(new Uint8Array([4,3,2,1])));
+ assert.notEqual(other.sha256,good.sha256);
+ await assert.rejects(stagedMediaProof(new Response(null,{status:404})),/STAGED_OBJECT_UNAVAILABLE/);
+ await assert.rejects(stagedMediaProof(objectResponse(MEDIA[0],{'Content-Type':'image/jpeg'})),/STAGED_MEDIA_MIME/);
+ await assert.rejects(stagedMediaProof(objectResponse(MEDIA[0],{'Content-Encoding':'gzip'})),/STAGED_MEDIA_MIME/);
+ await assert.rejects(stagedMediaProof(objectResponse(new Uint8Array())),/STAGED_EMPTY_OBJECT/);
+ const maxPlusOne=new ReadableStream({start(c){c.enqueue(new Uint8Array(8*1024*1024));c.enqueue(new Uint8Array([1]));c.close();}});
+ await assert.rejects(stagedMediaProof(new Response(maxPlusOne,{headers:{'Content-Type':MIME}})),/BODY_TOO_LARGE/);
+});

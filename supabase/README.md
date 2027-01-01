@@ -65,6 +65,77 @@ Official provider references: [standard uploads](https://supabase.com/docs/guide
 and [resumable uploads](https://supabase.com/docs/guides/storage/uploads/resumable-uploads).
 No staging deployment, real data or APK build is part of this change.
 
+### Manifest-first upload checkpoint contract (isolated proposal, not migration)
+
+The acknowledgement-recovery branch still transfers the whole phone multipart
+body to the Edge before a durable archive exists. A separate, test-only proposal
+under `supabase/proposals/` now proves a narrower prerequisite for a future
+resumable transport: persistent per-original checkpoints under the **existing
+immutable, seller/consent-bound manifest**. The SQL is intentionally outside
+`migrations/`; it creates no bucket or runtime grant, public RPC, signed token,
+worker job, route or client change. It must never be loaded into a live database
+as-is. The existing merchant handler and direct multipart flow are unchanged.
+Only the disposable test database loads the proposal and grants selected
+entrypoints to a separate NOLOGIN fixture-worker role.
+
+- The server allocates one immutable attempt path per manifest slot, scoped by
+  seller, session, slot, random attempt ID and expected SHA-256. Exact request-key
+  replay returns the same attempt; restart snapshot reads persistent state without
+  allocating a new path. A rejected attempt is retained, never overwritten, and
+  a new attempt gets a different path. A partial unique index permits one active
+  attempt per slot; the prototype caps attempts at three.
+- Only a trusted server's bounded private response read produces a byte proof;
+  Storage metadata and a client digest alone are insufficient. The proposal checks
+  the exact stage key, existing private object metadata, expected SHA-256, count
+  and MIME; mismatched proof quarantines the attempt. A separate exact canonical
+  readback proof is required for promotion. Replays do not create another attempt
+  or alter verified identity; missing upload/copy ACKs can be recovered by
+  re-reading the same object rather than issuing a new path.
+- Consent and active principal are rechecked on every stage operation using the
+  same privacy/session lock order as the current raw ledger. Only when **every**
+  original is promoted may the existing finalizer mark the raw manifest archived.
+  No AI dispatch occurs. The future worker must re-read actual canonical bytes
+  and recheck consent before use. SQL itself trusts the supplied server proof;
+  local storage metadata fixtures do not certify hosted provider bytes.
+- The file-backed SQL test closes/reopens the database between plan, verification,
+  promotion and finalize and verifies the same state/attempt after ignored ACKs.
+  Tests reject foreign actors, changed manifest, incorrect/missing/public object,
+  bad proof, abandoned/late path resurrection, withdrawal, deactivated enrollment,
+  direct table access and runtime-role execution. The byte-proof helper rejects
+  empty, oversized, encoded, wrong-MIME and unsuccessful responses.
+
+**Provider and production gates.** Supabase recommends resumable upload for
+unstable connections and files above 6 MB, with 6 MiB TUS chunks. The resumable
+upload URL may last up to 24 hours; the signed upload capability lasts 2 hours.
+A signed capability bypasses subsequent policy checks and cannot be revoked
+individually; a request accepted just before expiry can complete afterwards.
+Therefore withdrawal/abandonment prevents promotion and AI use but does not
+assert remote-transfer cancellation or deletion. Do not create capabilities until
+private staging bucket policy, fixed path binding, no-upsert, exact expiry,
+quota reservation, rate limits, cleanup after capability expiry and no sensitive
+logging have been designed and tested. With three full 28 MiB attempts retained,
+one maximum session could consume 84 MiB staging plus 28 MiB canonical before
+prepared images or existing usage. At a conservative 800 MB planning limit, only
+six such sessions fit; this is arithmetic, not measured usage. Attempt caps are
+not quota gates. Do not delete storage metadata via SQL; use authorized Storage
+API retention workflows if separately approved.
+
+Before a production change, fence staged vs legacy intake mode for each session
+(the current legacy raw finalizer remains independently available, deliberately
+not converted by this isolated proposal); design a new, explicit upload notice and
+the restricted server-only capability issuer; then integrate verified upload
+transport, staging copy/readback, fresh scoped worker access, durable dispatch
+queue and transaction/failure handling. Confirm real multi-connection races,
+Deno/Edge CPU-memory limits, actual provider expiry/path behavior, device/network
+interruptions, quota and cleanup before enabling. No APK, live Storage, hosted
+migration or GPU/ASR was used here. This is a checkpoint contract, not an
+implementation or benchmark of TUS transfer.
+
+Sources: [Supabase resumable uploads](https://supabase.com/docs/guides/storage/uploads/resumable-uploads),
+[upload FAQ and expiry/revocation](https://supabase.com/docs/guides/storage/uploads/faq),
+[Storage policy permissions](https://supabase.com/docs/guides/storage/security/access-control),
+and [signed upload token expiration changelog](https://supabase.com/changelog/storage-signed-url-expiration-required).
+
 ## Test and release gates
 
 Run from `supabase/tests`: `npm ci --ignore-scripts`, then `npm run typecheck` and `npm test`.
