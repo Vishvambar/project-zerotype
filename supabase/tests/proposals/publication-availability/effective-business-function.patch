@@ -1,0 +1,16 @@
+--- a/supabase/migrations/202612310011_private_media.sql
++++ b/supabase/migrations/202612310011_private_media.sql
+@@ -245,6 +245,13 @@
+    EXCEPTION WHEN unique_violation THEN RAISE EXCEPTION USING ERRCODE='P0001',MESSAGE='EXTERNAL_ID_CONFLICT'; END;
+    IF outcome<>'ACCEPTED' THEN UPDATE bzs_private.commerce_outbox SET state=CASE WHEN outcome='REJECTED' THEN 'REJECTED' ELSE 'ACKNOWLEDGED' END WHERE event_id=event_ref; END IF;
+    result:=bzs_private.product_projection(p_seller,p_catalog);
++   -- Existing order cancellation/return can change availability while a
++   -- publication is pending. Once visible, reconcile the original intent
++   -- with the current ledger using the existing revisioned inventory event.
++   IF event_kind='PUBLISH' AND outcome='VISIBLE'
++      AND (existing.payload_json::jsonb->'available') IS DISTINCT FROM (result->'available') THEN
++    PERFORM bzs_private.stock_changed(p_seller,p_catalog);
++   END IF;
+   END IF;
+  END IF;
+  INSERT INTO bzs_private.commerce_commands(seller_id,actor,command_id,fingerprint,operation_json,response_json,created_at)
