@@ -1,0 +1,523 @@
+{
+  "purpose": "diagnostic official item-fragment schema only; not full ONDC validation or publishability",
+  "sourceCommit": "4d1336214435d1c3e125a0117832e21166c6843d",
+  "categoryInPinnedCombinedEnum": {
+    "Home Decor": true,
+    "Stoles and Scarves": false
+  },
+  "fixtures": [
+    {
+      "id": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "name": "Decorative clay vase",
+      "short": "Rust coloured decorative vase",
+      "long": "Synthetic example of a decorative clay vase with a matte finish; not an actual catalogue entry.",
+      "max": 2,
+      "price": "450.00",
+      "maximum": "450.00",
+      "attributes": {
+        "brand": "Fixture brand only",
+        "colour": "#A6533F",
+        "colour_name": "Rust",
+        "material": "clay"
+      }
+    },
+    {
+      "id": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "name": "Cotton scarf",
+      "short": "Blue cotton scarf",
+      "long": "Synthetic example of a rectangular woven cotton scarf; not an actual catalogue entry.",
+      "max": 3,
+      "price": "399.50",
+      "maximum": "499.00",
+      "attributes": {
+        "gender": "unisex",
+        "colour": "#234A7E",
+        "colour_name": "Blue",
+        "size": "Free Size",
+        "brand": "Fixture brand only",
+        "size_chart": "https://fixture.invalid/chart.png",
+        "fabric": "cotton"
+      }
+    }
+  ],
+  "results": [
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "contract_shape_synthetic",
+      "valid": true,
+      "errors": [],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "missing_origin_control",
+      "valid": true,
+      "errors": [],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "missing_brand_and_origin",
+      "valid": true,
+      "errors": [],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "missing_price_and_origin",
+      "valid": false,
+      "errors": [
+        {
+          "path": "",
+          "keyword": "required",
+          "message": "must have required property 'price'",
+          "missingProperty": "price"
+        }
+      ],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "unknown_field_and_origin_missing",
+      "valid": true,
+      "errors": [],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "invalid_stock_count_and_origin_missing",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/quantity/available/count",
+          "keyword": "errorMessage",
+          "message": "available count must be either 99 or 0 only"
+        }
+      ],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "invalid_category_and_origin_missing",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        }
+      ],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "contract_shape_synthetic",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        }
+      ],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "missing_origin_control",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        }
+      ],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "missing_brand_and_origin",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        }
+      ],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "missing_price_and_origin",
+      "valid": false,
+      "errors": [
+        {
+          "path": "",
+          "keyword": "required",
+          "message": "must have required property 'price'",
+          "missingProperty": "price"
+        },
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        }
+      ],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "unknown_field_and_origin_missing",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        }
+      ],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "invalid_stock_count_and_origin_missing",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/quantity/available/count",
+          "keyword": "errorMessage",
+          "message": "available count must be either 99 or 0 only"
+        },
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        }
+      ],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.0",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "invalid_category_and_origin_missing",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        }
+      ],
+      "strictWarnings": 4
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "contract_shape_synthetic",
+      "valid": true,
+      "errors": [],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "missing_origin_control",
+      "valid": true,
+      "errors": [],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "missing_brand_and_origin",
+      "valid": true,
+      "errors": [],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "missing_price_and_origin",
+      "valid": false,
+      "errors": [
+        {
+          "path": "",
+          "keyword": "required",
+          "message": "must have required property 'price'",
+          "missingProperty": "price"
+        },
+        {
+          "path": "",
+          "keyword": "if",
+          "message": "must match \"else\" schema"
+        }
+      ],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "unknown_field_and_origin_missing",
+      "valid": true,
+      "errors": [],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "invalid_stock_count_and_origin_missing",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/quantity/available/count",
+          "keyword": "errorMessage",
+          "message": "available count must be either 99 or 0 only"
+        },
+        {
+          "path": "",
+          "keyword": "if",
+          "message": "must match \"else\" schema"
+        }
+      ],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-home-vase",
+      "domain": "ONDC:RET16",
+      "category": "Home Decor",
+      "variant": "invalid_category_and_origin_missing",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        },
+        {
+          "path": "",
+          "keyword": "if",
+          "message": "must match \"else\" schema"
+        }
+      ],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "contract_shape_synthetic",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        },
+        {
+          "path": "",
+          "keyword": "if",
+          "message": "must match \"else\" schema"
+        }
+      ],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "missing_origin_control",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        },
+        {
+          "path": "",
+          "keyword": "if",
+          "message": "must match \"else\" schema"
+        }
+      ],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "missing_brand_and_origin",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        },
+        {
+          "path": "",
+          "keyword": "if",
+          "message": "must match \"else\" schema"
+        }
+      ],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "missing_price_and_origin",
+      "valid": false,
+      "errors": [
+        {
+          "path": "",
+          "keyword": "required",
+          "message": "must have required property 'price'",
+          "missingProperty": "price"
+        },
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        },
+        {
+          "path": "",
+          "keyword": "if",
+          "message": "must match \"else\" schema"
+        }
+      ],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "unknown_field_and_origin_missing",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        },
+        {
+          "path": "",
+          "keyword": "if",
+          "message": "must match \"else\" schema"
+        }
+      ],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "invalid_stock_count_and_origin_missing",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/quantity/available/count",
+          "keyword": "errorMessage",
+          "message": "available count must be either 99 or 0 only"
+        },
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        },
+        {
+          "path": "",
+          "keyword": "if",
+          "message": "must match \"else\" schema"
+        }
+      ],
+      "strictWarnings": 9
+    },
+    {
+      "version": "1.2.5",
+      "fixture": "fixture-fashion-scarf",
+      "domain": "ONDC:RET12",
+      "category": "Stoles and Scarves",
+      "variant": "invalid_category_and_origin_missing",
+      "valid": false,
+      "errors": [
+        {
+          "path": "/category_id",
+          "keyword": "errorMessage",
+          "message": "Invalid category ID found for item for on_search"
+        },
+        {
+          "path": "",
+          "keyword": "if",
+          "message": "must match \"else\" schema"
+        }
+      ],
+      "strictWarnings": 9
+    }
+  ]
+}
