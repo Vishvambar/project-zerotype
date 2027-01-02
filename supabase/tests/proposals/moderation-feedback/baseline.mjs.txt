@@ -1,0 +1,103 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
+
+const S1 = '11111111-1111-4111-8111-111111111111';
+const S2 = '22222222-2222-4222-8222-222222222222';
+const P1='44444444-4444-4444-8444-444444444444';
+const P2='55555555-5555-4555-8555-555555555555';
+const UNKNOWN = '33333333-3333-4333-8333-333333333333';
+
+/** Simulate the hosted Auth schema and request claim boundary, not a real auth server. */
+async function fixture(seed=true) {
+  const db = new PGlite();
+  await db.exec(`CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;
+  CREATE SCHEMA storage; CREATE TABLE storage.buckets(id TEXT PRIMARY KEY,name TEXT NOT NULL,public BOOLEAN NOT NULL,file_size_limit BIGINT,allowed_mime_types TEXT[]);
+ CREATE TABLE storage.objects(id UUID DEFAULT gen_random_uuid(),bucket_id TEXT REFERENCES storage.buckets(id),name TEXT,UNIQUE(bucket_id,name));
+ ALTER TABLE storage.buckets ENABLE ROW LEVEL SECURITY; ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+ GRANT USAGE ON SCHEMA storage TO anon,authenticated; GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA storage TO anon,authenticated;
+ CREATE POLICY fixture_broad_objects ON storage.objects FOR ALL TO authenticated USING(true) WITH CHECK(true);
+ CREATE POLICY fixture_broad_buckets ON storage.buckets FOR ALL TO authenticated USING(true) WITH CHECK(true);
+ CREATE SCHEMA auth; CREATE TABLE auth.users(id UUID PRIMARY KEY);
+  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
+    $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
+  INSERT INTO auth.users VALUES ('${S1}'),('${S2}'),('${UNKNOWN}'),('${P1}'),('${P2}');`);
+  for (const f of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql','202612310013_simulator_guard.sql','20261231163152_privacy_intake_withdrawal.sql']) {
+    await db.exec(await readFile(new URL('../migrations/'+f,import.meta.url),'utf8'));
+  }
+  if(seed) await db.exec(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1'),('s2','p2');
+    INSERT INTO bzs_private.seller_principals(user_id,seller_id) VALUES ('${S1}','s1'),('${S2}','s2');
+    INSERT INTO bzs_private.partner_principals(user_id,partner_id) VALUES ('${P1}','p1'),('${P2}','p2');
+    INSERT INTO bzs_private.commerce_products(seller_id,catalog_id,partner_id,receipt_json,receipt_hash,source_session_id,source_revision,draft_version,name,description,category,domain_code,unit_price_paise,on_hand,status)
+    VALUES ('s1','pot','p1','{"final_price_inr":150.25,"materials":["Clay"],"dimensions":null,"primary_color":null}','hash1','session1',3,4,'Clay pot','Handmade clay pot','Pottery & Claycraft','ONDC:RET16',15025,5,'LOCAL_APPROVED'),
+      ('s2','pot','p2','{"final_price_inr":99.01}','hash2','session2',3,4,'Other pot','Other seller','Pottery','ONDC:RET16',9901,8,'LOCAL_APPROVED');`);
+  return db;
+}
+/** Assume the API role and the simulated issuer-provided subject. Never do this in production client code. */
+async function login(db, subject, role='authenticated') {
+  await db.exec('RESET ROLE');
+  await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[subject]);
+  await db.exec('SET ROLE '+role);
+}
+async function value(db, sql, args=[]) {return (await db.query(sql,args)).rows[0].value;}
+async function command(db, key, op, body, id='pot') {
+  return value(db,'SELECT public.bzs_catalogue_command($1,$2,$3,$4::jsonb) AS value',[id,key,op,JSON.stringify(body)]);
+}
+
+
+async function reserve(db,key,body,seller='s1') {
+ return value(db,'SELECT bzs_reserve_order($1,$2,$3::jsonb) AS value',[seller,key,JSON.stringify(body)]);
+}
+
+async function sellerAction(db,key,order,body) {
+ return value(db,'SELECT bzs_seller_order_action($1,$2,$3::jsonb) AS value',[order,key,JSON.stringify(body)]);
+}
+
+async function partnerEvent(db,key,order,body,seller='s1') {
+ return value(db,'SELECT bzs_partner_order_event($1,$2,$3,$4::jsonb) AS value',[seller,order,key,JSON.stringify(body)]);
+}
+
+async function visibility(db,key,body) {return value(db,"SELECT bzs_visibility_request('pot',$1,$2::jsonb) AS value",[key,JSON.stringify(body)]);}
+
+async function visibilityResult(db,key,body,seller='s1') {return value(db,"SELECT bzs_visibility_result($1,'pot',$2,$3::jsonb) AS value",[seller,key,JSON.stringify(body)]);}
+const product=db=>value(db,"SELECT bzs_get_product('pot') AS value");
+const order=(db,id)=>value(db,"SELECT bzs_get_order($1) AS value",[id]);
+const makeOrder=(id,count=1,catalog='pot',price=15025)=>({order_id:id,lines:[{catalog_id:catalog,quantity:count,unit_price_paise:price}]});
+const counts=(p,hand,reserved,status)=>{assert.equal(p.on_hand,hand);assert.equal(p.reserved,reserved);assert.equal(p.available,hand-reserved);assert.equal(p.status,status)};
+async function start(t) {
+ const db=await fixture();t.after(()=>db.close());
+ await db.exec("UPDATE bzs_private.commerce_products SET status='VISIBLE',external_id='ext1' WHERE seller_id='s1'");
+ return db;
+}
+async function take(db,id,count=1){await login(db,P1);return reserve(db,id+'-reserve',makeOrder(id,count));}
+async function remove(db,key='request-remove'){await login(db,S1);let p=await product(db);return visibility(db,key,{expected_revision:p.revision,visible:false});}
+async function outcome(db,intent,out='UNLISTED',key='partner-unlist'){await login(db,P1);return visibilityResult(db,key,{event_id:intent.event_id,visible:false,outcome:out});}
+async function addPrepared(db){
+ await db.exec('RESET ROLE');
+ const bytes=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAL0lEQVR4nO3NAQ0AAAQAMMTRW08xbPYXeE53XKiTVSwWi8VisVgsFovFYrFY/DReapQBSSK965AAAAAASUVORK5CYII=','base64'));
+ await db.query("INSERT INTO bzs_private.commerce_assets(seller_id,catalog_id,asset_id,sha256,mime_type,width,height,data,receipt_hash) VALUES ('s1','pot','asset1',encode(sha256($1::bytea),'hex'),'image/png',40,40,$1::bytea,'hash1')",[bytes]);
+ await db.exec(`UPDATE bzs_private.commerce_products SET receipt_json=(receipt_json::jsonb||'{"studio_image_url":"/private/fixture/prepared.png"}'::jsonb)::text WHERE seller_id='s1'`);
+}
+
+async function sellerCase(db,key,order,id,action,body) {
+ return value(db,'SELECT bzs_seller_case_command($1,$2,$3,$4,$5::jsonb) AS value',[order,id,key,action,JSON.stringify(body)]);
+}
+
+async function partnerCase(db,key,order,id,action,body,seller='s1') {
+ return value(db,'SELECT bzs_partner_case_command($1,$2,$3,$4,$5,$6::jsonb) AS value',[seller,order,id,key,action,JSON.stringify(body)]);
+}
+async function events(db) {await login(db,P1);return (await value(db,"SELECT bzs_partner_events('s1') AS value")).items;}
+async function ack(db,id,key) {await login(db,P1);return value(db,"SELECT bzs_ack_event('s1',$1,$2) AS value",[id,key]);}
+async function republish(db,id='repub') {await login(db,S1);let p=await product(db);return visibility(db,id,{expected_revision:p.revision,visible:true});}
+async function pubOutcome(db,intent,out,key){await login(db,P1);return visibilityResult(db,key,{event_id:intent.event_id,visible:true,outcome:out,...(out==='REJECTED'?{}:{external_id:'ext1'})});}
+const afterRevision=(items,rev)=>items.filter(x=>x.kind==='INVENTORY'&&x.payload.revision>rev);
+async function prepareRepublishWithReservation(t,count=2) {
+ const db=await start(t);await addPrepared(db);await take(db,'prior',count);
+ const rem=await remove(db);await outcome(db,rem);return {db,pub:await republish(db)};
+}
+async function cancelPrior(db){await login(db,S1);await sellerAction(db,'request-cancel','prior',{expected_revision:1,action:'request_cancel',reason:'Synthetic cancellation'});
+ await login(db,P1);return partnerEvent(db,'confirm-cancel','prior',{expected_revision:2,event:'cancel',reason:'Synthetic partner agreed'});}
+
+test('ordinary reason-bearing rejection unsupported; retry can resubmit unchanged evidence without reason',async t=>{let db=await fixture();t.after(()=>db.close());await addPrepared(db);let pub=await republish(db,'first');await login(db,P1);await assert.rejects(visibilityResult(db,'reject-with-reason',{event_id:pub.event_id,visible:true,outcome:'REJECTED',reason:'Synthetic partner reason'}),/INVALID_COMMAND/);await login(db,S1);counts(await product(db),5,0,'SUBMISSION_PENDING');let reject=await pubOutcome(db,pub,'REJECTED','reject');counts(reject,5,0,'REJECTED');assert.equal(reject.reason,undefined);assert.equal(reject.rejection_reason,undefined);assert.equal(reject.receipt_hash,'hash1');assert.equal((await events(db)).some(x=>x.event_id===pub.event_id),false);await db.exec('RESET ROLE');let e=(await db.query('SELECT state,payload_json::jsonb AS payload FROM bzs_private.commerce_outbox WHERE event_id=$1',[pub.event_id])).rows[0];assert.equal(e.state,'REJECTED');assert.equal(e.payload.reason,undefined);let retry=await republish(db,'second');assert.notEqual(retry.event_id,pub.event_id);assert.equal(retry.product.receipt_hash,reject.receipt_hash);assert.deepEqual(retry.product.prepared_asset,reject.prepared_asset);assert.equal(retry.product.name,reject.name);assert.equal(retry.product.description,reject.description);assert.equal(retry.product.unit_price_paise,reject.unit_price_paise);counts(retry.product,5,0,'SUBMISSION_PENDING');});
+test('accepted then rejected republication retains held historical order and original approval evidence',async t=>{let {db,pub}=await prepareRepublishWithReservation(t,2);let a=await pubOutcome(db,pub,'ACCEPTED','accepted');counts(a,5,2,'SUBMISSION_ACCEPTED');let r=await pubOutcome(db,pub,'REJECTED','rejected-after-accept');counts(r,5,2,'REJECTED');assert.equal(r.external_id,'ext1');assert.equal(r.receipt_hash,'hash1');await login(db,S1);await assert.rejects(command(db,'reprice','price',{expected_revision:r.revision,price_paise:17000,confirmed:true}),/PRICE_REQUIRES_NO_RESERVATIONS/);let o=await order(db,'prior');assert.equal(o.merchandise_total_paise,30050);assert.equal(o.state,'RESERVED');let retry=await republish(db,'retry');assert.equal(retry.product.receipt_hash,'hash1');assert.deepEqual(retry.product.prepared_asset,r.prepared_asset);await login(db,P1);await assert.rejects(pubOutcome(db,pub,'VISIBLE','late'),/EVENT_NOT_PENDING/);await login(db,S1);await sellerAction(db,'accept','prior',{expected_revision:1,action:'accept'});await sellerAction(db,'pack','prior',{expected_revision:2,action:'pack'});await login(db,P1);await partnerEvent(db,'hand','prior',{expected_revision:3,event:'handoff'});let v=await pubOutcome(db,retry,'VISIBLE','visible');counts(v,3,0,'VISIBLE');await login(db,S1);let historical=await order(db,'prior');assert.equal(historical.merchandise_total_paise,30050);assert.equal(historical.state,'HANDED_OVER');});
