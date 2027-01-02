@@ -1,0 +1,115 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
+
+const S1 = '11111111-1111-4111-8111-111111111111';
+const S2 = '22222222-2222-4222-8222-222222222222';
+const P1='44444444-4444-4444-8444-444444444444';
+const P2='55555555-5555-4555-8555-555555555555';
+const UNKNOWN = '33333333-3333-4333-8333-333333333333';
+
+/** Simulate the hosted Auth schema and request claim boundary, not a real auth server. */
+async function fixture(seed=true) {
+  const db = new PGlite();
+  await db.exec(`CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;
+  CREATE SCHEMA storage; CREATE TABLE storage.buckets(id TEXT PRIMARY KEY,name TEXT NOT NULL,public BOOLEAN NOT NULL,file_size_limit BIGINT,allowed_mime_types TEXT[]);
+ CREATE TABLE storage.objects(id UUID DEFAULT gen_random_uuid(),bucket_id TEXT REFERENCES storage.buckets(id),name TEXT,UNIQUE(bucket_id,name));
+ ALTER TABLE storage.buckets ENABLE ROW LEVEL SECURITY; ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+ GRANT USAGE ON SCHEMA storage TO anon,authenticated; GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA storage TO anon,authenticated;
+ CREATE POLICY fixture_broad_objects ON storage.objects FOR ALL TO authenticated USING(true) WITH CHECK(true);
+ CREATE POLICY fixture_broad_buckets ON storage.buckets FOR ALL TO authenticated USING(true) WITH CHECK(true);
+ CREATE SCHEMA auth; CREATE TABLE auth.users(id UUID PRIMARY KEY);
+  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
+    $$ SELECT nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$;
+  INSERT INTO auth.users VALUES ('${S1}'),('${S2}'),('${UNKNOWN}'),('${P1}'),('${P2}');`);
+  for (const f of ['202612310001_merchant_private.sql','202612310002_catalogue_rpc.sql','202612310003_reservations.sql','202612310004_order_lifecycle.sql','202612310005_item_cases.sql','202612310006_publication_outbox.sql','202612310007_settlements.sql','202612310008_support.sql','202612310009_reconciliation.sql','202612310010_verified_intake_receipt.sql','202612310011_private_media.sql','202612310012_raw_intake_storage.sql','202612310013_simulator_guard.sql','20261231163152_privacy_intake_withdrawal.sql']) {
+    await db.exec(await readFile(new URL('../migrations/'+f,import.meta.url),'utf8'));
+  }
+  if(seed) await db.exec(`INSERT INTO bzs_private.commerce_enrollments VALUES ('s1','p1'),('s2','p2');
+    INSERT INTO bzs_private.seller_principals(user_id,seller_id) VALUES ('${S1}','s1'),('${S2}','s2');
+    INSERT INTO bzs_private.partner_principals(user_id,partner_id) VALUES ('${P1}','p1'),('${P2}','p2');
+    INSERT INTO bzs_private.commerce_products(seller_id,catalog_id,partner_id,receipt_json,receipt_hash,source_session_id,source_revision,draft_version,name,description,category,domain_code,unit_price_paise,on_hand,status)
+    VALUES ('s1','pot','p1','{"final_price_inr":150.25,"materials":["Clay"],"dimensions":null,"primary_color":null}','hash1','session1',3,4,'Clay pot','Handmade clay pot','Pottery & Claycraft','ONDC:RET16',15025,5,'LOCAL_APPROVED'),
+      ('s2','pot','p2','{"final_price_inr":99.01}','hash2','session2',3,4,'Other pot','Other seller','Pottery','ONDC:RET16',9901,8,'LOCAL_APPROVED');`);
+  return db;
+}
+/** Assume the API role and the simulated issuer-provided subject. Never do this in production client code. */
+async function login(db, subject, role='authenticated') {
+  await db.exec('RESET ROLE');
+  await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[subject]);
+  await db.exec('SET ROLE '+role);
+}
+async function value(db, sql, args=[]) {return (await db.query(sql,args)).rows[0].value;}
+async function command(db, key, op, body, id='pot') {
+  return value(db,'SELECT public.bzs_catalogue_command($1,$2,$3,$4::jsonb) AS value',[id,key,op,JSON.stringify(body)]);
+}
+
+
+async function reserve(db,key,body,seller='s1') {
+ return value(db,'SELECT bzs_reserve_order($1,$2,$3::jsonb) AS value',[seller,key,JSON.stringify(body)]);
+}
+
+async function sellerAction(db,key,order,body) {
+ return value(db,'SELECT bzs_seller_order_action($1,$2,$3::jsonb) AS value',[order,key,JSON.stringify(body)]);
+}
+
+async function partnerEvent(db,key,order,body,seller='s1') {
+ return value(db,'SELECT bzs_partner_order_event($1,$2,$3,$4::jsonb) AS value',[seller,order,key,JSON.stringify(body)]);
+}
+
+async function visibility(db,key,body) {return value(db,"SELECT bzs_visibility_request('pot',$1,$2::jsonb) AS value",[key,JSON.stringify(body)]);}
+
+async function visibilityResult(db,key,body,seller='s1') {return value(db,"SELECT bzs_visibility_result($1,'pot',$2,$3::jsonb) AS value",[seller,key,JSON.stringify(body)]);}
+const product=db=>value(db,"SELECT bzs_get_product('pot') AS value");
+const order=(db,id)=>value(db,"SELECT bzs_get_order($1) AS value",[id]);
+const makeOrder=(id,count=1,catalog='pot',price=15025)=>({order_id:id,lines:[{catalog_id:catalog,quantity:count,unit_price_paise:price}]});
+const counts=(p,hand,reserved,status)=>{assert.equal(p.on_hand,hand);assert.equal(p.reserved,reserved);assert.equal(p.available,hand-reserved);assert.equal(p.status,status)};
+async function start(t) {
+ const db=await fixture();t.after(()=>db.close());
+ await db.exec("UPDATE bzs_private.commerce_products SET status='VISIBLE',external_id='ext1' WHERE seller_id='s1'");
+ return db;
+}
+async function take(db,id,count=1){await login(db,P1);return reserve(db,id+'-reserve',makeOrder(id,count));}
+async function remove(db,key='request-remove'){await login(db,S1);let p=await product(db);return visibility(db,key,{expected_revision:p.revision,visible:false});}
+async function outcome(db,intent,out='UNLISTED',key='partner-unlist'){await login(db,P1);return visibilityResult(db,key,{event_id:intent.event_id,visible:false,outcome:out});}
+async function addPrepared(db){
+ await db.exec('RESET ROLE');
+ const bytes=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAL0lEQVR4nO3NAQ0AAAQAMMTRW08xbPYXeE53XKiTVSwWi8VisVgsFovFYrFY/DReapQBSSK965AAAAAASUVORK5CYII=','base64'));
+ await db.query("INSERT INTO bzs_private.commerce_assets(seller_id,catalog_id,asset_id,sha256,mime_type,width,height,data,receipt_hash) VALUES ('s1','pot','asset1',encode(sha256($1::bytea),'hex'),'image/png',40,40,$1::bytea,'hash1')",[bytes]);
+ await db.exec(`UPDATE bzs_private.commerce_products SET receipt_json=(receipt_json::jsonb||'{"studio_image_url":"/private/fixture/prepared.png"}'::jsonb)::text WHERE seller_id='s1'`);
+}
+
+async function sellerCase(db,key,order,id,action,body) {
+ return value(db,'SELECT bzs_seller_case_command($1,$2,$3,$4,$5::jsonb) AS value',[order,id,key,action,JSON.stringify(body)]);
+}
+
+async function partnerCase(db,key,order,id,action,body,seller='s1') {
+ return value(db,'SELECT bzs_partner_case_command($1,$2,$3,$4,$5,$6::jsonb) AS value',[seller,order,id,key,action,JSON.stringify(body)]);
+}
+async function events(db) {await login(db,P1);return (await value(db,"SELECT bzs_partner_events('s1') AS value")).items;}
+async function ack(db,id,key) {await login(db,P1);return value(db,"SELECT bzs_ack_event('s1',$1,$2) AS value",[id,key]);}
+async function republish(db,id='repub') {await login(db,S1);let p=await product(db);return visibility(db,id,{expected_revision:p.revision,visible:true});}
+async function pubOutcome(db,intent,out,key){await login(db,P1);return visibilityResult(db,key,{event_id:intent.event_id,visible:true,outcome:out,...(out==='REJECTED'?{}:{external_id:'ext1'})});}
+const afterRevision=(items,rev)=>items.filter(x=>x.kind==='INVENTORY'&&x.payload.revision>rev);
+async function prepareRepublishWithReservation(t,count=2) {
+ const db=await start(t);await addPrepared(db);await take(db,'prior',count);
+ const rem=await remove(db);await outcome(db,rem);return {db,pub:await republish(db)};
+}
+async function cancelPrior(db){await login(db,S1);await sellerAction(db,'request-cancel','prior',{expected_revision:1,action:'request_cancel',reason:'Synthetic cancellation'});
+ await login(db,P1);return partnerEvent(db,'confirm-cancel','prior',{expected_revision:2,event:'cancel',reason:'Synthetic partner agreed'});}
+
+async function setup(t){const db=await start(t);await db.exec(`INSERT INTO bzs_private.commerce_products(seller_id,catalog_id,partner_id,receipt_json,receipt_hash,source_session_id,source_revision,draft_version,name,description,category,domain_code,unit_price_paise,on_hand,status,external_id) VALUES ('s1','bowl','p1','{"final_price_inr":89.99}','hash-bowl','bowl-session',3,4,'Clay bowl','Clay bowl','Pottery','ONDC:RET16',8999,8,'VISIBLE','ext-bowl')`); await login(db,P1);const body={order_id:'multi',lines:[{catalog_id:'pot',quantity:4,unit_price_paise:15025},{catalog_id:'bowl',quantity:5,unit_price_paise:8999}]}; const o=await reserve(db,'reserve',body);assert.equal(o.merchandise_total_paise,105095);assert.deepEqual(await reserve(db,'reserve',body),o);return db;}
+async function stock(db){await login(db,S1);return Promise.all(['pot','bowl'].map(async id=>{const p=await value(db,'SELECT bzs_get_product($1) AS value',[id]);return [p.on_hand,p.reserved,p.available]}));}
+async function readOrder(db){await login(db,S1);return order(db,'multi');}
+async function req(db,id,lines){const o=await readOrder(db);return sellerCase(db,id+'-request','multi',id,'cancel_request',{expected_order_revision:o.revision,reason:'Synthetic partial cancellation',lines});}
+async function resolve(db,id,confirmed){await login(db,P1);return partnerCase(db,id+'-resolve','multi',id,'cancel_resolve',{expected_revision:1,confirmed,reason:'Synthetic decision'});}
+const line=(catalog_id,quantity)=>({catalog_id,quantity});
+const inspect=(catalog_id,sellable_quantity)=>({catalog_id,sellable_quantity});
+async function deliver(db){let o=await readOrder(db);await sellerAction(db,'accept','multi',{expected_revision:o.revision,action:'accept'});await sellerAction(db,'pack','multi',{expected_revision:o.revision+1,action:'pack'});await login(db,P1);await partnerEvent(db,'handoff','multi',{expected_revision:o.revision+2,event:'handoff'});return partnerEvent(db,'deliver','multi',{expected_revision:o.revision+3,event:'deliver'});}
+async function claim(db,id,lines){let o=await readOrder(db);await login(db,P1);return partnerCase(db,id+'-request','multi',id,'return_request',{expected_order_revision:o.revision,reason:'Synthetic return',lines});}
+async function complete(db,id,lines){await login(db,P1);await partnerCase(db,id+'-receive','multi',id,'return_event',{expected_revision:1,event:'received'});await login(db,S1);await sellerCase(db,id+'-inspect','multi',id,'return_inspect',{expected_revision:2,lines});await login(db,P1);let c=await partnerCase(db,id+'-complete','multi',id,'return_event',{expected_revision:3,event:'complete'});assert.deepEqual(await partnerCase(db,id+'-complete','multi',id,'return_event',{expected_revision:3,event:'complete'}),c);return c;}
+function amounts(o,pot,bowl){assert.equal(o.merchandise_total_paise,105095);assert.equal(o.cancellation_summary.active_merchandise_total_paise,pot*15025+bowl*8999); assert.deepEqual(o.lines.map(l=>[l.catalog_id,l.quantity,l.unit_price_paise,l.active_quantity]),[['bowl',5,8999,bowl],['pot',4,15025,pot]]);assert.equal(o.refund,undefined);}
+
+test('baseline: handover consumes stock, no supported failed-delivery or RTO transition',async t=>{const db=await setup(t);let o=await readOrder(db);await sellerAction(db,'accept','multi',{expected_revision:o.revision,action:'accept'});await sellerAction(db,'pack','multi',{expected_revision:o.revision+1,action:'pack'});await login(db,P1);let h=await partnerEvent(db,'handoff','multi',{expected_revision:o.revision+2,event:'handoff'});assert.equal(h.state,'HANDED_OVER');assert.deepEqual(await stock(db),[[1,0,1],[3,0,3]]);for(const event of ['delivery_failed','rto_initiated','rto_received','cancel']){await login(db,P1);await assert.rejects(partnerEvent(db,event,'multi',{expected_revision:h.revision,event,reason:'Synthetic shipment problem'}),/INVALID_ORDER_TRANSITION/);}await assert.rejects(claim(db,'rto-claim',[line('pot',1)]),/RETURN_REQUIRES_DELIVERED_ORDER/);assert.equal((await readOrder(db)).revision,h.revision);assert.deepEqual(await stock(db),[[1,0,1],[3,0,3]]);});
+test('baseline: retry success can still confirm actual delivery and handover replay consumes once',async t=>{const db=await setup(t);await login(db,S1);await sellerAction(db,'accept','multi',{expected_revision:1,action:'accept'});await sellerAction(db,'pack','multi',{expected_revision:2,action:'pack'});await login(db,P1);let h=await partnerEvent(db,'handoff','multi',{expected_revision:3,event:'handoff'});assert.deepEqual(await partnerEvent(db,'handoff','multi',{expected_revision:3,event:'handoff'}),h);await assert.rejects(partnerEvent(db,'duplicate','multi',{expected_revision:4,event:'handoff'}),/INVALID_ORDER_TRANSITION/);let d=await partnerEvent(db,'actual-delivery','multi',{expected_revision:4,event:'deliver'});assert.equal(d.state,'DELIVERED');assert.deepEqual(await stock(db),[[1,0,1],[3,0,3]]);});

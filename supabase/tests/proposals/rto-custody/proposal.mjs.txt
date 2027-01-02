@@ -1,0 +1,26 @@
+// Local illustrative contract only. Not a partner adapter or migration.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+function initial(){return {order:'HANDED_OVER',shipment:'synthetic-one-shipment',revision:1,lines:{pot:4,bowl:5},stock:{pot:1,bowl:3,other:7},received:null,dispute:false,commands:{}}}
+function apply(state,command){const wire=JSON.stringify(command),{id,expected,event,lines}=command;
+ if(state.commands[id]){if(state.commands[id].wire!==wire)throw Error('REPLAY_CONFLICT');return structuredClone(state)}
+ if(expected!==state.revision)throw Error('STALE');const next=structuredClone(state);
+ switch(event){
+ case 'failed': if(!['HANDED_OVER','DELIVERY_RETRY'].includes(state.order))throw Error('TRANSITION');next.order='DELIVERY_RETRY';break;
+ case 'delivered':if(!['HANDED_OVER','DELIVERY_RETRY'].includes(state.order))throw Error('TRANSITION');next.order='DELIVERED';break;
+ case 'rto_start':if(!['HANDED_OVER','DELIVERY_RETRY'].includes(state.order))throw Error('TRANSITION');next.order='RTO_TRANSIT';break;
+ case 'arrival_reported':if(state.order!=='RTO_TRANSIT')throw Error('TRANSITION');next.order='RTO_ARRIVAL_REPORTED';break;
+ case 'seller_inspection':if(state.order!=='RTO_ARRIVAL_REPORTED')throw Error('TRANSITION');if(Object.keys(lines??{}).sort().join(',')!==Object.keys(state.lines).sort().join(','))throw Error('LINES');for(const [key,q] of Object.entries(state.lines)){const l=lines[key];if(!l||!['sellable','damaged','missing'].every(k=>Number.isSafeInteger(l[k])&&l[k]>=0)||l.sellable+l.damaged+l.missing!==q)throw Error('QUANTITIES');}next.received=structuredClone(lines);next.order='RTO_INSPECTED';break;
+ case 'partner_reconcile':if(state.order!=='RTO_INSPECTED')throw Error('TRANSITION');for(const [key,l] of Object.entries(state.received)){next.stock[key]+=l.sellable;if(l.missing||l.damaged)next.dispute=true;}next.order=next.dispute?'RTO_DISCREPANCY_OPEN':'RTO_RECONCILED';break;
+ default:throw Error('TRANSITION');}
+ next.revision++;next.commands[id]={wire};return next;}
+function step(s,event,id=event,lines){return apply(s,{id,expected:s.revision,event,...(lines?{lines}:{})})}
+const mixed={pot:{sellable:1,damaged:2,missing:1},bowl:{sellable:3,damaged:2,missing:0}};
+const full={pot:{sellable:4,damaged:0,missing:0},bowl:{sellable:5,damaged:0,missing:0}};
+function arriving(){return step(step(step(initial(),'failed'),'rto_start'),'arrival_reported')}
+test('failure, RTO transit and courier arrival never credit stock',()=>{let s=initial();for(const e of ['failed','rto_start','arrival_reported']){s=step(s,e);assert.deepEqual(s.stock,initial().stock);}assert.equal(s.order,'RTO_ARRIVAL_REPORTED')});
+test('successful retry is delivery, not RTO',()=>{let s=step(step(initial(),'failed'),'delivered');assert.equal(s.order,'DELIVERED');assert.throws(()=>step(s,'rto_start'),/TRANSITION/);assert.deepEqual(s.stock,initial().stock)});
+test('mixed disposition credits exact sellable per SKU only once after reconciliation, keeps dispute',()=>{let s=step(arriving(),'seller_inspection','inspect',mixed);assert.deepEqual(s.stock,initial().stock);const cmd={id:'reconcile',expected:s.revision,event:'partner_reconcile'};let f=apply(s,cmd);assert.deepEqual(f.stock,{pot:2,bowl:6,other:7});assert.equal(f.order,'RTO_DISCREPANCY_OPEN');assert.deepEqual(apply(f,cmd),f);assert.throws(()=>step(f,'partner_reconcile','new'),/TRANSITION/);assert.equal(f.refund,undefined);assert.equal(f.statement,undefined)});
+test('all sellable reconciliation restores stock and closes custody',()=>{let s=step(step(arriving(),'seller_inspection','inspect',full),'partner_reconcile');assert.equal(s.order,'RTO_RECONCILED');assert.deepEqual(s.stock,{pot:5,bowl:8,other:7})});
+test('premature reconciliation and invalid partial inspection cannot mutate snapshot',()=>{let s=arriving();assert.throws(()=>step(s,'partner_reconcile'),/TRANSITION/);for(const l of [{pot:mixed.pot},{...mixed,bowl:{sellable:6,damaged:0,missing:0}},{...mixed,pot:{sellable:-1,damaged:5,missing:0}}])assert.throws(()=>step(s,'seller_inspection','inspect',l),/LINES|QUANTITIES/);assert.equal(s.received,null);assert.deepEqual(s.stock,initial().stock)});
+test('replayed delivery or failed older event cannot override RTO, persisted restart retains revision and idempotency',()=>{let s=arriving();let c={id:'inspect',expected:s.revision,event:'seller_inspection',lines:mixed};s=apply(s,c);s=JSON.parse(JSON.stringify(s));assert.deepEqual(apply(s,c),s);assert.throws(()=>apply(s,{...c,lines:full}),/REPLAY_CONFLICT/);assert.throws(()=>apply(s,{id:'old',expected:1,event:'delivered'}),/STALE/);assert.throws(()=>step(s,'delivered'),/TRANSITION/);assert.throws(()=>step(s,'return_request'),/TRANSITION/)});
