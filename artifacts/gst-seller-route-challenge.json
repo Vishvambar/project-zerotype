@@ -1,0 +1,102 @@
+{
+  "description": "Supplemental contradiction challenge, frozen before scoring/change.",
+  "cases": [
+    {
+      "id": "X01",
+      "input": {
+        "synthetic": true,
+        "policyVersion": "GST_GOODS_PILOT_FIXTURE_2027-01-02_V1",
+        "kind": "ordinary_domestic_goods",
+        "route": "regular",
+        "registration": "active_regular",
+        "enrollment": "current_confirmed",
+        "routeReview": "confirmed",
+        "evidenceFresh": true,
+        "partnerRoute": "confirmed_supported",
+        "partnerTerms": "confirmed",
+        "partnerServiceability": "confirmed",
+        "supplierState": "MH",
+        "pickupState": "MH",
+        "taxState": "MH",
+        "destinationState": "MH",
+        "placeOfSupplyState": "MH",
+        "placeOfSupplyReview": "confirmed",
+        "taxHandling": "confirmed",
+        "buyerTaxCollection": "partner_reviewed",
+        "panValidation": "not_applicable",
+        "currentYearTurnover": "not_applicable",
+        "priorYearTurnover": "not_applicable",
+        "oneEcommerceState": "not_applicable",
+        "noInterstateOutwardGoods": "not_applicable"
+      },
+      "expected": "DRAFT_ONLY_NEEDS_REVIEW",
+      "expectedReasons": [
+        "ACTIVE_REGISTRATION_ENROLLMENT_CONFLICT"
+      ]
+    },
+    {
+      "id": "X02",
+      "input": {
+        "synthetic": true,
+        "policyVersion": "GST_GOODS_PILOT_FIXTURE_2027-01-02_V1",
+        "kind": "ordinary_domestic_goods",
+        "route": "composition",
+        "registration": "active_composition",
+        "enrollment": "current_confirmed",
+        "routeReview": "confirmed",
+        "evidenceFresh": true,
+        "partnerRoute": "confirmed_supported",
+        "partnerTerms": "confirmed",
+        "partnerServiceability": "confirmed",
+        "supplierState": "MH",
+        "pickupState": "MH",
+        "taxState": "MH",
+        "destinationState": "MH",
+        "placeOfSupplyState": "MH",
+        "placeOfSupplyReview": "confirmed",
+        "taxHandling": "confirmed",
+        "buyerTaxCollection": "not_collected_separately",
+        "panValidation": "not_applicable",
+        "currentYearTurnover": "not_applicable",
+        "priorYearTurnover": "not_applicable",
+        "oneEcommerceState": "not_applicable",
+        "noInterstateOutwardGoods": "confirmed"
+      },
+      "expected": "DRAFT_ONLY_NEEDS_REVIEW",
+      "expectedReasons": [
+        "ACTIVE_REGISTRATION_ENROLLMENT_CONFLICT"
+      ]
+    },
+    {
+      "id": "X03",
+      "input": {
+        "synthetic": true,
+        "policyVersion": "GST_GOODS_PILOT_FIXTURE_2027-01-02_V1",
+        "kind": "ordinary_domestic_goods",
+        "route": "regular",
+        "registration": "active_regular",
+        "enrollment": "historical",
+        "routeReview": "confirmed",
+        "evidenceFresh": true,
+        "partnerRoute": "confirmed_supported",
+        "partnerTerms": "confirmed",
+        "partnerServiceability": "confirmed",
+        "supplierState": "MH",
+        "pickupState": "MH",
+        "taxState": "MH",
+        "destinationState": "MH",
+        "placeOfSupplyState": "MH",
+        "placeOfSupplyReview": "confirmed",
+        "taxHandling": "confirmed",
+        "buyerTaxCollection": "partner_reviewed",
+        "panValidation": "not_applicable",
+        "currentYearTurnover": "not_applicable",
+        "priorYearTurnover": "not_applicable",
+        "oneEcommerceState": "not_applicable",
+        "noInterstateOutwardGoods": "not_applicable"
+      },
+      "expected": "FIXTURE_CONDITIONS_SATISFIED_PARTNER_REVIEW_REQUIRED",
+      "expectedReasons": []
+    }
+  ]
+}
